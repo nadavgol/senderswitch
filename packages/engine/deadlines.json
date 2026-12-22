@@ -1,0 +1,9 @@
+{
+  "enforcement_start": "2027-01-25",
+  "exemption_end": "2027-03-31",
+  "exemption_cap": 50,
+  "sources": {
+    "enforcement_start": "https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078",
+    "exemption_end": "https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078"
+  }
+}

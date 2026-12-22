@@ -1,0 +1,9 @@
+node_modules
+data
+.env
+*.db
+*.db-*
+demo-bundle.json
+test
+docs
+.git

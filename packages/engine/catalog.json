@@ -1,0 +1,433 @@
+[
+  {
+    "id": "canon-imagerunner-advance",
+    "make": "Canon",
+    "family": "imageRUNNER ADVANCE / ADVANCE DX",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "Unified Firmware Platform 3.18",
+    "notes": "Set it in the Remote UI, not on the panel: Settings/Registration > Send > OAuth 2.0 (Microsoft) Settings, then a Microsoft device-code sign-in. Canon warns the function may not be available on some models, so older generations that cannot reach platform 3.18 are out.",
+    "source_urls": [
+      "https://oip.manual.canon/USRMA-8365-zx-PS-enUV/contents/devu-func-mail_cloud.html",
+      "https://oip.manual.canon/USRMA-7379-zz-CSPS-enUV/contents/devu-ver-cng_315to318.html"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "canon-imageclass",
+    "make": "Canon",
+    "family": "imageCLASS / i-SENSYS",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": null,
+    "notes": "Depends on the model. Newer models (for example MF756Cx II, MF752Cdw II) have Remote UI > TX Settings > OAuth 2.0 (Microsoft) Settings. Canon publishes no model list, so check the model's manual.",
+    "source_urls": [
+      "https://oip.manual.canon/USRMA-9677-zz-SSM-750II-enUV/contents/devu-scan-prep-mail-cloud_rui.html"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "ricoh-im",
+    "make": "Ricoh",
+    "family": "IM series",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "per model: IM C2000-C6000 8.05; IM C2010-C6010 2.05; IM C6510/C8010 1.04; IM 2500-6000 8.05; IM 350/430 1.21",
+    "notes": "Install the listed firmware, then set OAuth 2.0 in Web Image Monitor. Ricoh says products not in its compatibility table will not be supported.",
+    "source_urls": [
+      "https://www.ricoh.com/info/2025/0526_1",
+      "https://www.ricoh-ap.com/support/enabling-oauth-2-authentication-for-ricoh-products"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "ricoh-mp",
+    "make": "Ricoh",
+    "family": "MP series",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "per model: MP C2004-C6004 1.49; MP C2004ex-C6004ex 1.32; MP C3003/C3503 1.45; MP 2555-6055 1.31; MP 2554-6054 1.35",
+    "notes": "Many MP models (xx03, xx04, xx54, xx55 generations) have OAuth 2.0 firmware, set in Web Image Monitor. MP models not in Ricoh's table will not be supported.",
+    "source_urls": [
+      "https://www.ricoh-ap.com/support/enabling-oauth-2-authentication-for-ricoh-products",
+      "https://www.ricoh.com/info/2025/0526_1"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "konica-bizhub-i",
+    "make": "Konica Minolta",
+    "family": "bizhub i-Series",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "F233-G00-T8(00) for the main i-Series; 225i/215i/205i V4.00; 227i/247i/207i V2.00",
+    "notes": "Needs Konica Minolta's countermeasure firmware, applied by a service rep. The refresh token can only be obtained from the administrator settings on the device panel, not through Web Connection.",
+    "source_urls": [
+      "https://www.konicaminolta.com/global-en/security/notices/pdf/OAuth2.0_support_notice_for_SMTP_authentication.pdf"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "konica-bizhub-8",
+    "make": "Konica Minolta",
+    "family": "bizhub 8-series (C368, C308, C258, C658, C558, C458 and relatives)",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "F000-GC3-YE(00)",
+    "notes": "Needs Konica Minolta's countermeasure firmware, applied by a service rep.",
+    "source_urls": [
+      "https://www.konicaminolta.com/global-en/security/notices/pdf/OAuth2.0_support_notice_for_SMTP_authentication.pdf"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "konica-bizhub-legacy",
+    "make": "Konica Minolta",
+    "family": "bizhub older generations (C364e family, C754e, 654e and earlier)",
+    "kind": "mfp",
+    "oauth_status": "no",
+    "min_version": null,
+    "notes": "Konica Minolta's notice marks C754e/C654e, 654e, C266/C256/C226 and others as N/A and does not list the C364e family (C224e-C554e). It says no firmware is planned for N/A or unlisted devices.",
+    "source_urls": [
+      "https://www.konicaminolta.com/global-en/security/notices/pdf/OAuth2.0_support_notice_for_SMTP_authentication.pdf"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "xerox-altalink",
+    "make": "Xerox",
+    "family": "AltaLink",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "software 122.xxx.025.20910",
+    "notes": "Covers AltaLink B8145/55/70, C8130-C8170, B8245/55/70, C8230-C8270 and EC8136/EC8156 only. Older AltaLink 80xx is not listed. Embedded Web Server > Properties > Apps > Email > Setup > SMTP Authentication 'OAuth 2.0 with SMTP'. A tenant admin must first consent to the 'Xerox Device Code Flow Email' application.",
+    "source_urls": [
+      "https://support.xerox.com/en-us/article/KB0431230",
+      "https://support.xerox.com/en-us/article/KB0426874"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "xerox-versalink",
+    "make": "Xerox",
+    "family": "VersaLink",
+    "kind": "mfp",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "No Xerox document was found that states OAuth 2.0 support, or the lack of it, for VersaLink. Xerox's OAuth article lists AltaLink only.",
+    "source_urls": [
+      "https://support.xerox.com/en-us/article/KB0431230"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "xerox-workcentre",
+    "make": "Xerox",
+    "family": "WorkCentre",
+    "kind": "mfp",
+    "oauth_status": "no",
+    "min_version": null,
+    "notes": "Based on Xerox articles for WorkCentre 6025 and 6027 only, which say modern authentication is not supported. Other WorkCentre lines are not named in any Xerox source found, so confirm for the exact model.",
+    "source_urls": [
+      "https://support.xerox.com/en-us/article/KB0233797",
+      "https://support.xerox.com/en-us/article/KB0431230"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "kyocera-taskalfa",
+    "make": "Kyocera",
+    "family": "TASKalfa / ECOSYS",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": null,
+    "notes": "Built in on TASKalfa MZ2501ci-MZ7001ci, MZ5001i-MZ7001i and ECOSYS PA/MA 'x' models. Firmware was scheduled for TASKalfa 2554ci-7054ci, 5004i-7004i and some ECOSYS models, with no version numbers published. Other models need Kyocera's free Exchange Online Connector utility.",
+    "source_urls": [
+      "https://kyoceradocumentsolutions.com.au/news/oauth2.0-authentication-support"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "hp-laserjet-enterprise",
+    "make": "HP",
+    "family": "LaserJet Enterprise / Managed (FutureSmart)",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "FutureSmart 5.7",
+    "notes": "The 5.7 minimum comes from two dealer guides, not an HP document. Nothing was found for FutureSmart 3 or 4 devices.",
+    "source_urls": [
+      "https://www.marconet.com/blog/microsoft-smtp-auth-deprecation-to-cause-mfp-scan-to-email-disruption"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "hp-laserjet-pro",
+    "make": "HP",
+    "family": "LaserJet Pro MFP",
+    "kind": "mfp",
+    "oauth_status": "no",
+    "min_version": null,
+    "notes": "HP's May 2026 white paper says LaserJet Pro MFPs do not support OAuth 2.0 for SMTP. HP's own alternative is its cloud scan-to-email (Scan Destinations in the HP Smart Admin Portal).",
+    "source_urls": [
+      "https://kaas.hpcloud.hp.com/pdf-public/pdf_14857364_en-US-1.pdf"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "hp-officejet-pro",
+    "make": "HP",
+    "family": "OfficeJet Pro",
+    "kind": "mfp",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "No HP source was found that states OAuth support either way for OfficeJet Pro.",
+    "source_urls": [],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "sharp-mx-bp",
+    "make": "Sharp",
+    "family": "MX / BP series",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": null,
+    "notes": "BP-71C/61C/51C/41C, BP-71M and BP-C533 support it as shipped. BP-70C/60C/50C/40C, BP-70M and many MX models (MX-xx71/xx61/xx51/xx31, MX-M3531-M6071) may need a firmware update. Unlisted models are not supported. In the SMTP settings set Authentication Method to OAuth 2.0 and tap Get Token. The list uses Japan-market model names, so confirm the regional equivalent.",
+    "source_urls": [
+      "https://jp.sharp/business/print/information/info_mso-basic-authentication_2025-10.html",
+      "https://www.sharp.net.nz/microsoft365-exchange"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "brother-mfc",
+    "make": "Brother",
+    "family": "MFC / DCP / ADS",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": null,
+    "notes": "No Brother-published list was found. Trade press reports firmware 'ZZC' adds OAuth 2.0 to the mono L5000/L6000 series. Check each model on Brother's support site.",
+    "source_urls": [
+      "https://tonernews.com/forums/topic/brother-updates-firmware-for-l5000-l6000-series-printers-for-2026/"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "lexmark",
+    "make": "Lexmark",
+    "family": "CX / MX / XC",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "FW24",
+    "notes": "Embedded Web Server > Settings > Email > Set Up OAuth 2.0 for Email Server. The FW24 minimum comes from dealer guides.",
+    "source_urls": [
+      "https://www.marconet.com/blog/microsoft-smtp-auth-deprecation-to-cause-mfp-scan-to-email-disruption",
+      "https://support.lexmark.com/content/support/guides/en/kb20211110020010549/setup-installation-and-configuration-issues/how-to-set-up-oauth-2-authentication.html"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "toshiba-estudio",
+    "make": "Toshiba",
+    "family": "e-STUDIO",
+    "kind": "mfp",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "No Toshiba model or firmware list for OAuth 2.0 SMTP was found. Ask the Toshiba dealer.",
+    "source_urls": [],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "epson-workforce",
+    "make": "Epson",
+    "family": "WorkForce Enterprise / Pro",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "latest firmware for the model",
+    "notes": "Epson added OAuth 2.0 for Exchange Online to a named list (WF-C5210-C5890, WF-C878R/C879R, WF-C17590-C21000, WF-M5299-M5899, AM-C400-C6000, WF-38xx/48xx/78xx and others). Models off the list are not covered.",
+    "source_urls": [
+      "https://www.epson.eu/en_EU/faq/KA-02047"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "fujifilm-apeos",
+    "make": "Fujifilm",
+    "family": "Apeos / ApeosPort / DocuCentre",
+    "kind": "mfp",
+    "oauth_status": "firmware_dependent",
+    "min_version": "per model: current Apeos 1.50.3/1.50.4; ApeosPort-VII 1.62.0; ApeosPort-VI C7771 series 1.61.1",
+    "notes": "Set per device in Internet Services after the firmware update. Each device needs its own mailbox and the From address is fixed to it. ApeosPort-IV/-V and DocuCentre-IV/-V are not supported.",
+    "source_urls": [
+      "https://www.fujifilm.com/fbglobal/eng/company/news/notice/2025/0307_announce.html"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "quickbooks-desktop",
+    "make": "Intuit",
+    "family": "QuickBooks Desktop",
+    "kind": "app",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "Intuit does not say whether Microsoft 365 work accounts sign in by OAuth or by password when QuickBooks sends through webmail. Sending through the installed Outlook profile avoids SMTP altogether.",
+    "source_urls": [
+      "https://quickbooks.intuit.com/learn-support/en-us/help-article/account-management/connect-email-quickbooks-desktop/L00d2EZek_US_en_US"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "sage-50",
+    "make": "Sage",
+    "family": "Sage 50",
+    "kind": "app",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "No Sage document was found stating OAuth support for Microsoft 365 in Sage 50.",
+    "source_urls": [],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "wordpress-smtp",
+    "make": "WordPress",
+    "family": "WP Mail SMTP (Microsoft 365 / Outlook mailer)",
+    "kind": "app",
+    "oauth_status": "yes",
+    "min_version": null,
+    "notes": "The Microsoft 365 / Outlook mailer in WP Mail SMTP needs the Pro licence. It sends through Microsoft's API after a Microsoft sign-in, not SMTP with a password. Other plugins were not checked.",
+    "source_urls": [
+      "https://wpmailsmtp.com/docs/how-to-set-up-the-outlook-mailer-in-wp-mail-smtp/"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "veeam",
+    "make": "Veeam",
+    "family": "Backup & Replication",
+    "kind": "backup",
+    "oauth_status": "yes",
+    "min_version": "12",
+    "notes": "Global email settings: choose mail server Microsoft 365 and Authorize now, then sign in. The From address must be the authorised account. Version 12 is the earliest checked, not a vendor-stated minimum.",
+    "source_urls": [
+      "https://helpcenter.veeam.com/archive/backup/120/vsphere/general_email_notifications.html"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "synology-dsm",
+    "make": "Synology",
+    "family": "DSM",
+    "kind": "nas",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "Synology's documentation could not be opened to confirm how the Outlook service provider signs in.",
+    "source_urls": [],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "qnap-qts",
+    "make": "QNAP",
+    "family": "QTS Notification Center",
+    "kind": "nas",
+    "oauth_status": "yes",
+    "min_version": null,
+    "notes": "Add an Outlook SMTP service in Notification Center, which opens the Microsoft sign-in page. Delete any Custom SMTP entry that points at smtp.office365.com. QNAP's FAQ does not use the word OAuth or confirm work and school tenants, so test before relying on it.",
+    "source_urls": [
+      "https://www.qnap.com/en/how-to/faq/con_show.php?cid=1428"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "apc-nmc",
+    "make": "APC",
+    "family": "Network Management Card / PowerChute",
+    "kind": "other",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "Schneider's FAQ describes only password SMTP authentication for NMC2/NMC3 and does not mention OAuth.",
+    "source_urls": [
+      "https://www.se.com/ae/en/faqs/FA164769/"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "sql-database-mail",
+    "make": "Microsoft",
+    "family": "SQL Server Database Mail",
+    "kind": "app",
+    "oauth_status": "no",
+    "min_version": null,
+    "notes": "Database Mail offers Windows, Basic and Anonymous authentication only. There is no OAuth option, so use a relay or connector.",
+    "source_urls": [
+      "https://learn.microsoft.com/en-us/sql/relational-databases/database-mail/configure-database-mail"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "papercut",
+    "make": "PaperCut",
+    "family": "PaperCut MF / NG",
+    "kind": "app",
+    "oauth_status": "yes",
+    "min_version": "22.1.2",
+    "notes": "Options > Notifications > SMTP Server Options > Outlook with OAuth. Needs an Entra app registration with delegated Mail.Send, offline_access and SMTP.Send, admin consent, and a licensed mailbox with Authenticated SMTP enabled.",
+    "source_urls": [
+      "https://www.papercut.com/help/manuals/ng-mf/common/sys-notifications-configure-smtp-server-over-oauth2-office-microsoft-365/"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "dell-idrac",
+    "make": "Dell",
+    "family": "iDRAC",
+    "kind": "other",
+    "oauth_status": "no",
+    "min_version": null,
+    "notes": "Dell's KB says iDRAC7, 8 and 9 cannot send through cloud email providers such as Office 365 and to use an internal SMTP relay. This rests on a search excerpt: the page itself could not be opened.",
+    "source_urls": [
+      "https://www.dell.com/support/kbdoc/en-us/000203583/idrac7-and-idrac8-cannot-send-emails-using-cloud-service-providers"
+    ],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  },
+  {
+    "id": "hpe-ilo",
+    "make": "HPE",
+    "family": "iLO AlertMail",
+    "kind": "other",
+    "oauth_status": "unknown",
+    "min_version": null,
+    "notes": "No HPE document was found that states OAuth support for iLO AlertMail either way.",
+    "source_urls": [],
+    "researched_at": "2026-12-22",
+    "verified_at": null
+  }
+]
