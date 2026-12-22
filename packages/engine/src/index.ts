@@ -8,7 +8,7 @@ export const DEFAULT_DEADLINES = require("../deadlines.json") as Deadlines & { s
 
 export * from "./types.ts";
 export { analyse, rankExemptions, type AnalyseOptions } from "./analyse.ts";
-export { parseBundle, csvToBundle, smtpAuthCsvToRows, parseCsv, ParseError, minimise } from "./parse.ts";
+export { parseBundle, csvToBundle, smtpAuthCsvToRows, parseCsv, ParseError, minimise, validAddress, cleanIp } from "./parse.ts";
 export { extractTokens, subjectTemplate, TOKEN_CATALOG_IDS, catalogIdFor } from "./tokens.ts";
-export { runbookMarkdown, clientEmail, exemptionBlock, ROUTE_LABEL, MS } from "./runbook.ts";
+export { runbookMarkdown, clientEmail, exemptionBlock, psQuote, ROUTE_LABEL, MS } from "./runbook.ts";
 export { failCode } from "./evidence.ts";

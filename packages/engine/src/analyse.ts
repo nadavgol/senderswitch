@@ -176,6 +176,7 @@ export async function analyse(bundle: Bundle, opts: AnalyseOptions): Promise<Ten
           let fromLlm: Hypothesis[] = [];
           // One retry, with the reason the first answer was unusable.
           for (let attempt = 0; attempt < 2 && !fromLlm.length; attempt++) {
+            if (attempt > 0 && opts.allowLlm && !opts.allowLlm()) break;
             try {
               const out = await opts.matcher({ address_label: r.address.split("@")[0] ?? "", evidence, rule_hypotheses: proposed, previous_error: lastError || undefined });
               fromLlm = out.slice(0, 3).map((p, i) => scoreHypothesis(p, evidence, facts, "llm", i + 1)).filter((h): h is Hypothesis => !!h);

@@ -53,6 +53,8 @@ export async function checkout(account: Account, plan: "cutover" | "pack", tenan
     "metadata[account_id]": account.id,
     "metadata[plan]": plan,
     "metadata[tenants]": wanted,
+    // Stripe copies these to the charge, which is how a refund is matched back to a pack.
+    ...(plan === "pack" ? { "payment_intent_data[metadata][account_id]": account.id, "payment_intent_data[metadata][plan]": plan, "payment_intent_data[metadata][tenants]": wanted } : {}),
     success_url: `${config.appUrl}/app?paid=1`,
     cancel_url: `${config.appUrl}/app/billing`,
   });
@@ -70,11 +72,17 @@ export function handleStripeWebhook(raw: string, signature: string | null): stri
   const event = JSON.parse(raw) as { id: string; type: string; data: { object: any } };
   if (Number(run("INSERT OR IGNORE INTO processed_events (provider, event_id, at) VALUES ('stripe', ?, ?)", event.id, clock.now()).changes) !== 1) return "duplicate";
   const o = event.data.object;
-  if (event.type === "checkout.session.completed") {
+  // A completed checkout is not always a paid one: bank debits and similar methods settle days later,
+  // and Stripe then sends async_payment_succeeded or async_payment_failed.
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const accountId = o.metadata?.account_id ?? o.client_reference_id;
     const plan = o.metadata?.plan === "pack" ? "pack" : "cutover";
     const tenants = Math.max(1, Number(o.metadata?.tenants) || 1);
     if (!accountId || !one("SELECT 1 FROM accounts WHERE id = ?", accountId)) return "unknown account";
+    if (o.payment_status !== "paid" && o.payment_status !== "no_payment_required") {
+      audit(accountId, "stripe", "billing.awaiting_payment", { detail: { plan, tenants } });
+      return "awaiting payment";
+    }
     // A pack adds tenants to whatever the account already has. A subscription sets the number.
     run(
       "UPDATE accounts SET plan = ?, tenant_limit = CASE WHEN ? = 'pack' AND plan = 'pack' THEN tenant_limit + ? ELSE MAX(?, ?) END, stripe_customer_id = COALESCE(?, stripe_customer_id), stripe_subscription_id = COALESCE(?, stripe_subscription_id) WHERE id = ?",
@@ -89,6 +97,24 @@ export function handleStripeWebhook(raw: string, signature: string | null): stri
     );
     audit(accountId, "stripe", "billing.plan_changed", { detail: { plan, tenants } });
     return "upgraded";
+  }
+  if (event.type === "checkout.session.async_payment_failed") {
+    const accountId = o.metadata?.account_id ?? o.client_reference_id;
+    if (!accountId || !one("SELECT 1 FROM accounts WHERE id = ?", accountId)) return "unknown account";
+    audit(accountId, "stripe", "billing.payment_failed", { result: "failed" });
+    return "payment failed";
+  }
+  // `refunded` is true only when the whole charge went back. A subscription refund carries no pack
+  // metadata: access there ends when the subscription is cancelled.
+  if (event.type === "charge.refunded" && o.refunded === true && o.metadata?.plan === "pack") {
+    const acct = one<{ id: string; plan: string; tenant_limit: number }>("SELECT id, plan, tenant_limit FROM accounts WHERE id = ?", String(o.metadata.account_id ?? ""));
+    if (!acct) return "unknown account";
+    if (acct.plan !== "pack") return "ignored";
+    const left = acct.tenant_limit - Math.max(1, Number(o.metadata.tenants) || 1);
+    if (left > 0) run("UPDATE accounts SET tenant_limit = ? WHERE id = ?", left, acct.id);
+    else run("UPDATE accounts SET plan = 'free', tenant_limit = ? WHERE id = ?", config.free.tenants, acct.id);
+    audit(acct.id, "stripe", "billing.refunded", { detail: { plan: left > 0 ? "pack" : "free", tenants: Math.max(left, config.free.tenants) } });
+    return "refunded";
   }
   if (event.type === "customer.subscription.deleted") {
     const acct = one<{ id: string }>("SELECT id FROM accounts WHERE stripe_subscription_id = ?", o.id);

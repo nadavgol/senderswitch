@@ -1,6 +1,6 @@
 /** Server-rendered HTML. Every value that came from a tenant, an upload or a form goes through h(). */
 import { CATALOG, MS, ROUTE_LABEL, type Deadlines, type SenderResult } from "../../../packages/engine/src/index.ts";
-import type { SessionUser } from "./services/accounts.ts";
+import { pendingAlertEmail, type SessionUser } from "./services/accounts.ts";
 import type { ConfirmationRow, ExemptionView, SenderRow, Submission, TenantRow } from "./services/runs.ts";
 
 export const h = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -308,12 +308,13 @@ ${enabled ? `<div class="card"><h3>Cutover: $9 per tenant per month, $99 minimum
 }
 
 export function settingsPage(u: SessionUser, apiKey?: string, msg?: string): string {
+  const pending = pendingAlertEmail(u.account.id);
   return layout(
     "Settings",
     `<h1>Settings</h1>${flash(msg)}
-<div class="card"><h3>Alerts</h3><form class="row" method="post" action="/app/settings/alerts">${csrf(u)}<input type="email" name="alert_email" value="${h(u.account.alert_email ?? "")}" size="34"><button class="btn small">Save</button></form></div>
+<div class="card"><h3>Alerts</h3><form class="row" method="post" action="/app/settings/alerts">${csrf(u)}<input type="email" name="alert_email" value="${h(u.account.alert_email ?? "")}" size="34"><button class="btn small">Save</button></form>${pending ? `<p class="mute">Waiting for ${h(pending)} to confirm. Until then, alerts keep going to the address above.</p>` : ""}</div>
 <div class="card"><h3>Upload key</h3><p>For sending bundles from a script: <code>POST /api/uploads</code> with <code>Authorization: Bearer &lt;key&gt;</code> and the bundle as the body.</p>${apiKey ? `<p>New key, shown once: <code>${h(apiKey)}</code></p>` : ""}<form method="post" action="/app/settings/api-key">${csrf(u)}<button class="btn small ghost">Create a new key</button> <span class="mute">This replaces the old one.</span></form></div>
-<div class="card"><h3>Data</h3><p>Raw uploads are never stored. SenderSwitch keeps mailbox addresses, daily counts, source IP addresses, subject templates with names and numbers removed, and recipient domains.</p>
+<div class="card"><h3>Data</h3><p>Raw uploads are never stored. SenderSwitch keeps mailbox addresses, daily counts, source IP addresses, subject templates with every word outside a fixed list removed, and recipient domains.</p>
 <form class="row" method="post" action="/app/settings/delete">${csrf(u)}<input name="confirm" placeholder="Type DELETE to confirm" autocomplete="off"><button class="btn ghost" style="color:var(--bad);border-color:var(--bad)">Delete this account and all its data</button></form></div>`,
     u,
   );

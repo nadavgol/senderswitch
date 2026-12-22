@@ -6,9 +6,9 @@ import { createApp } from "../apps/web/src/app.ts";
 import { clock } from "../apps/web/src/clock.ts";
 import { config } from "../apps/web/src/config.ts";
 import { all, db, one, openDb, run } from "../apps/web/src/db.ts";
-import { createSession, ensureUser, sessionUser } from "../apps/web/src/services/accounts.ts";
+import { createSession, ensureUser, plainName, sendEmail, sessionUser } from "../apps/web/src/services/accounts.ts";
 import { signStripePayload } from "../apps/web/src/services/billing.ts";
-import { setLlm, type Llm } from "../apps/web/src/services/llm.ts";
+import { setLlm, UnusableAnswer, type Llm } from "../apps/web/src/services/llm.ts";
 import { CASES, dayOffset, makeBundle, NOW, type SenderSpec } from "./fixtures.ts";
 
 let app: ReturnType<typeof createApp>;
@@ -333,7 +333,7 @@ test("Stripe webhook: signature checked, plan switched on, replays ignored, canc
     const body = JSON.stringify(event);
     return app.request("/webhooks/stripe", { method: "POST", body, headers: { "stripe-signature": sig ?? signStripePayload(body, "whsec_test") } });
   };
-  const paid = { id: "evt_1", type: "checkout.session.completed", data: { object: { customer: "cus_1", subscription: "sub_1", metadata: { account_id: who.accountId, plan: "cutover", tenants: "4" } } } };
+  const paid = { id: "evt_1", type: "checkout.session.completed", data: { object: { payment_status: "paid", customer: "cus_1", subscription: "sub_1", metadata: { account_id: who.accountId, plan: "cutover", tenants: "4" } } } };
   assert.equal((await send(paid, "t=1,v1=bad")).status, 400);
   assert.equal(one<{ plan: string }>("SELECT plan FROM accounts WHERE id = ?", who.accountId)!.plan, "free");
   assert.equal(await (await send(paid)).text(), "upgraded");
@@ -343,7 +343,7 @@ test("Stripe webhook: signature checked, plan switched on, replays ignored, canc
   assert.equal(await (await send(paid)).text(), "duplicate");
   assert.equal(await (await send({ id: "evt_2", type: "customer.subscription.deleted", data: { object: { id: "sub_1" } } })).text(), "downgraded");
   assert.equal(one<any>("SELECT * FROM accounts WHERE id = ?", who.accountId).plan, "free");
-  const pack = { id: "evt_3", type: "checkout.session.completed", data: { object: { customer: "cus_1", metadata: { account_id: who.accountId, plan: "pack", tenants: "3" } } } };
+  const pack = { id: "evt_3", type: "checkout.session.completed", data: { object: { payment_status: "paid", customer: "cus_1", metadata: { account_id: who.accountId, plan: "pack", tenants: "3" } } } };
   await send(pack);
   assert.equal(one<any>("SELECT * FROM accounts WHERE id = ?", who.accountId).tenant_limit, 3);
 });
@@ -440,4 +440,88 @@ test("read-only by construction: the script only reads, and the app only calls S
   const hosts = new Set<string>();
   for (const f of files) for (const m of readFileSync(new URL(f, dir), "utf8").matchAll(/fetch\w*\(\s*[`"']https:\/\/([^/`"'$]+)/gi)) hosts.add(m[1]!);
   assert.deepEqual([...hosts].sort(), ["api.resend.com", "api.stripe.com"]);
+});
+
+test("Stripe: an unpaid checkout grants nothing, a late payment does, and a full refund takes a pack back", async () => {
+  const who = signIn("a@msp.example");
+  config.stripe.webhookSecret = "whsec_test";
+  let n = 0;
+  const send = async (type: string, object: object) => {
+    const body = JSON.stringify({ id: `evt_${++n}`, type, data: { object } });
+    return (await app.request("/webhooks/stripe", { method: "POST", body, headers: { "stripe-signature": signStripePayload(body, "whsec_test") } })).text();
+  };
+  const acct = () => one<any>("SELECT plan, tenant_limit FROM accounts WHERE id = ?", who.accountId);
+  const metadata = { account_id: who.accountId, plan: "pack", tenants: "3" };
+  assert.equal(await send("checkout.session.completed", { payment_status: "unpaid", metadata }), "awaiting payment");
+  assert.equal(await send("checkout.session.async_payment_failed", { payment_status: "unpaid", metadata }), "payment failed");
+  assert.equal(acct().plan, "free");
+  assert.equal(await send("checkout.session.async_payment_succeeded", { payment_status: "paid", metadata }), "upgraded");
+  assert.equal(acct().tenant_limit, 3);
+  assert.equal(await send("checkout.session.completed", { payment_status: "paid", metadata: { ...metadata, tenants: "2" } }), "upgraded");
+  assert.equal(acct().tenant_limit, 5);
+  assert.equal(await send("charge.refunded", { refunded: false, metadata }), "ignored", "a partial refund changes nothing");
+  assert.equal(await send("charge.refunded", { refunded: true, metadata }), "refunded");
+  assert.equal(acct().tenant_limit, 2);
+  assert.equal(await send("charge.refunded", { refunded: true, metadata: { ...metadata, tenants: "2" } }), "refunded");
+  assert.equal(acct().plan, "free");
+  assert.equal(acct().tenant_limit, 1);
+});
+
+test("alerts go to a new address only after its owner agrees", async () => {
+  const who = signIn("a@msp.example");
+  const current = () => one<{ alert_email: string | null }>("SELECT alert_email FROM accounts WHERE id = ?", who.accountId)!.alert_email;
+  await post(who, "/app/settings/alerts", { alert_email: "victim@other.example" });
+  assert.equal(current(), "a@msp.example", "unchanged until confirmed");
+  assert.match(await (await get(who, "/app/settings")).text(), /Waiting for victim@other\.example/);
+  const token = /token=([\w-]+)/.exec(one<{ body: string }>("SELECT body FROM outbox ORDER BY id DESC LIMIT 1")!.body)![1]!;
+  assert.equal((await get(null, `/alerts/verify?token=${token}`)).status, 200);
+  assert.equal(current(), "a@msp.example", "opening the link is not enough");
+  assert.equal((await post(null, "/alerts/verify", { token })).status, 200);
+  assert.equal(current(), "victim@other.example");
+  assert.equal((await post(null, "/alerts/verify", { token })).status, 400, "single use");
+  await post(who, "/app/settings/alerts", { alert_email: "a@msp.example" });
+  assert.equal(current(), "a@msp.example", "the signed-in user's own address needs no second check");
+  for (let i = 0; i < 3; i++) await post(who, "/app/settings/alerts", { alert_email: "b@other.example" });
+  assert.equal((await post(who, "/app/settings/alerts", { alert_email: "b@other.example" })).status, 400, "rate limited per recipient");
+});
+
+test("a client name cannot put a link or a line break into an alert email", () => {
+  assert.equal(plainName("Pay now https://evil.example/x\r\nBcc: z@z.example"), "Pay now https evil example x Bcc z z example");
+  assert.equal(plainName("Smith & Sons (Dental)"), "Smith & Sons (Dental)");
+  assert.ok(plainName("x".repeat(500)).length <= 60);
+});
+
+test("in production the outbox keeps no email body, and deleting the account clears its emails", async () => {
+  const who = signIn("a@msp.example");
+  const realFetch = globalThis.fetch;
+  config.production = true;
+  config.email.resendKey = "test";
+  globalThis.fetch = (async () => new Response("{}")) as typeof fetch;
+  try {
+    await sendEmail("a@msp.example", "Your sign-in link", "http://x/auth/verify?token=secret");
+  } finally {
+    globalThis.fetch = realFetch;
+    config.production = false;
+    config.email.resendKey = "";
+  }
+  assert.equal(one<{ body: string }>("SELECT body FROM outbox")!.body, "");
+  await sendEmail("alerts@other.example", "alert", "x", who.accountId);
+  await post(who, "/app/settings/delete", { confirm: "DELETE" });
+  assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM outbox")!.n, 0);
+});
+
+test("failed model calls count against the caps", async () => {
+  const who = signIn("a@msp.example");
+  const vague = (n: number): SenderSpec[] => Array.from({ length: n }, (_, i) => ({ address: `office-${i}@contoso.com`, basic: { days: 40, perDay: 4 }, trace: [{ subject: "Scan", ip: "203.0.113.14" }] }));
+  let n = 0;
+  const failing = (e: () => Error): Llm => ({ match: async () => { n++; throw e(); }, readLabel: async () => { throw e(); } });
+  setLlm(failing(() => new UnusableAnswer("cut off", 900, 4000)));
+  await upload(who, vague(1));
+  assert.equal(n, 2, "one retry");
+  assert.deepEqual({ ...one<any>("SELECT tokens_in, tokens_out, ok FROM llm_calls LIMIT 1") }, { tokens_in: 900, tokens_out: 4000, ok: 0 });
+  n = 0;
+  setLlm(failing(() => new Error("connection lost")));
+  await upload(who, vague(12));
+  assert.ok(n <= config.llm.runFailureCap, `stopped after ${n} failures`);
+  assert.ok(one<{ t: number }>("SELECT MIN(tokens_out) AS t FROM llm_calls")!.t >= 4000, "an unknown cost is charged at the worst case");
 });

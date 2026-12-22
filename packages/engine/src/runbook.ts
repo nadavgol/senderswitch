@@ -3,6 +3,7 @@
  * per-tenant runbook. All wording here is templated: exact settings must not depend on a language model.
  * Microsoft-specific values live in MS so they can be corrected in one place. See docs/VERIFIED.md.
  */
+import { isIP } from "node:net";
 import type { SenderFacts } from "./evidence.ts";
 import type { Activity, Decision } from "./fix.ts";
 import type { CatalogEntry, Deadlines, ExemptionCandidate, FixPlan, Hypothesis, Route, TenantAnalysis } from "./types.ts";
@@ -42,20 +43,26 @@ function mxGuess(domains: string[], address: string): string {
   return d ? `${d.replace(/\./g, "-")}.mail.protection.outlook.com` : "<your-domain>.mail.protection.outlook.com";
 }
 
-const disableStep = (address: string) => `When mail is flowing on the new route, turn password sending off for this mailbox so nothing can fall back to it: \`Set-CASMailbox -Identity ${address} -SmtpClientAuthenticationDisabled $true\`.`;
+/** A PowerShell single-quoted literal. Nothing inside one is expanded, and an apostrophe is doubled. */
+export const psQuote = (v: string) => `'${v.replace(/['\u2018\u2019]/g, "''")}'`;
+/** Text that is safe inside a Markdown code span: no backticks and no line breaks. */
+const code = (v: string) => v.replace(/[`\r\n]+/g, " ");
+
+const disableStep = (address: string) => `When mail is flowing on the new route, turn password sending off for this mailbox so nothing can fall back to it: \`Set-CASMailbox -Identity ${code(psQuote(address))} -SmtpClientAuthenticationDisabled $true\`.`;
 const markStep = "Mark the fix as applied in SenderSwitch. It then checks each new report and reopens the item if this mailbox sends with a password again.";
 const testStep = (external: boolean | null) => `Send a test${external === false ? " to a member of staff" : " to one member of staff and one outside address"} and confirm it arrives.`;
 
 function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: PlanContext): string[] {
   const name = [h.make, h.model].filter(Boolean).join(" ") || "the device";
-  const ip = ctx.facts.ips.length === 1 ? ctx.facts.ips[0]! : "<the site's public IP address>";
+  const only = ctx.facts.ips.length === 1 ? ctx.facts.ips[0]! : "";
+  const ip = isIP(only) ? only : "<the site's public IP address>";
   switch (route) {
     case "oauth":
       return [
         entry?.min_version
           ? `Check the firmware or software version on ${name}. OAuth needs ${entry.min_version} or later. Update first if it is older.`
           : `Check that ${name} is on current firmware or software before you start. Older versions may not show the OAuth option.`,
-        `Leave SMTP AUTH enabled on ${ctx.address}. OAuth sending still uses the SMTP AUTH protocol, only the sign-in changes: \`Set-CASMailbox -Identity ${ctx.address} -SmtpClientAuthenticationDisabled $false\`.`,
+        `Leave SMTP AUTH enabled on ${ctx.address}. OAuth sending still uses the SMTP AUTH protocol, only the sign-in changes: \`Set-CASMailbox -Identity ${code(psQuote(ctx.address))} -SmtpClientAuthenticationDisabled $false\`.`,
         `On ${name}, set the mail server to ${MS.smtpHost}, port ${MS.smtpPort}, STARTTLS, and choose the OAuth 2.0 / Microsoft 365 sign-in in place of user name and password.${entry?.notes ? ` ${entry.notes}` : ""}`,
         `Sign in as ${ctx.address} when the device or app asks, and approve the consent screen. OAuth sending needs an Entra app registration: most vendors supply their own, and an admin may need to grant consent for the organisation once.`,
         testStep(ctx.facts.externalRecipients),
@@ -65,7 +72,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
     case "connector_relay":
       return [
         `In the Exchange admin center go to Mail flow > Connectors and add a connector from "Your organization's email server" to "Office 365". Name it "Relay ${ip}". Identify the sender by IP address and enter ${ip} only. The address must be static and not shared with another organisation. Microsoft does not allow dynamic addresses, or relaying from a third-party hosted service such as an Azure VM.`,
-        `Add ${ip} to the SPF record of the sending domain (\`ip4:${ip}\`), or outside recipients may mark the mail as spam.`,
+        `Add ${ip} to the SPF record of the sending domain (\`${ip.includes(":") ? "ip6" : "ip4"}:${ip}\`), or outside recipients may mark the mail as spam.`,
         `On ${name}, set the mail server to the tenant's MX endpoint, port ${MS.relayPort}, TLS on, no user name or password. The endpoint is usually ${mxGuess(ctx.acceptedDomains, ctx.address)}. Confirm it under Settings > Domains in the Microsoft 365 admin center.`,
         `Keep the From address as ${ctx.address} or another address in one of the tenant's own domains.`,
         testStep(true),
@@ -95,7 +102,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
       return [
         "Register a single-tenant app in Microsoft Entra ID for this job. Do not grant it the Microsoft Graph Mail.Send application permission in Entra: that allows sending as anyone and cancels the scoping in the next step.",
         `Give the app permission to send as this one mailbox only, with RBAC for Applications in Exchange Online: create a management scope that matches ${ctx.address}, then \`New-ManagementRoleAssignment -App <app id> -Role "Application Mail.Send" -CustomResourceScope <scope>\`. Check it with \`Test-ServicePrincipalAuthorization\`.`,
-        `Change the script to request a token with client credentials (a certificate is safer than a secret) and call \`POST https://graph.microsoft.com/v1.0/users/${ctx.address}/sendMail\`.`,
+        `Change the script to request a token with client credentials (a certificate is safer than a secret) and call \`POST https://graph.microsoft.com/v1.0/users/${encodeURIComponent(ctx.address)}/sendMail\`.`,
         testStep(ctx.facts.externalRecipients),
         disableStep(ctx.address),
         markStep,
@@ -103,7 +110,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
     case "decommission":
       return [
         `Ask the client whether anything still needs to send as ${ctx.address}. The last password send was on ${ctx.activity.last_basic_day ?? "an unknown date"}.`,
-        `If nothing does, turn password sending off for the mailbox: \`Set-CASMailbox -Identity ${ctx.address} -SmtpClientAuthenticationDisabled $true\`.`,
+        `If nothing does, turn password sending off for the mailbox: \`Set-CASMailbox -Identity ${code(psQuote(ctx.address))} -SmtpClientAuthenticationDisabled $true\`.`,
         "Leave the mailbox in place for 30 days in case a quarterly or yearly job turns up, then remove it if it is no longer needed.",
         markStep,
       ];
@@ -166,9 +173,61 @@ export function exemptionBlock(items: { address: string; owner?: string | null; 
   ].join("\n");
 }
 
+const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Removes what identifies the client from a finished document: every mailbox address, the tenant's name
+ * and domains (including the dashed form used in the MX endpoint), mailbox names and IP addresses.
+ * It runs over the whole text, so a new field added to the report cannot bypass it.
+ */
+function redactText(text: string, a: TenantAnalysis, alias: Map<string, string>): string {
+  const swap = (t: string, find: string, to: string) => (find ? t.replace(new RegExp(escapeRe(find), "gi"), to) : t);
+  let t = text;
+  const addresses = [...new Set([...a.senders.map((s) => s.address), ...a.exemptions.map((e) => e.address)])].sort((x, y) => y.length - x.length);
+  for (const addr of addresses) {
+    t = swap(t, addr, alias.get(addr) ?? "a mailbox");
+    t = swap(t, encodeURIComponent(addr), "<mailbox>");
+  }
+  if (a.tenant.name.trim().length >= 2) t = swap(t, a.tenant.name.trim(), "client tenant");
+  const domains = [...new Set([...a.tenant.accepted_domains, ...addresses.map((x) => x.split("@")[1] ?? "")])].filter(Boolean).sort((x, y) => y.length - x.length);
+  for (const d of domains) {
+    t = swap(t, d.replace(/\./g, "-"), "<your-domain>");
+    t = swap(t, d, "<domain>");
+  }
+  // Any address that is left belongs to someone the report did not list. Mask it too.
+  t = t.replace(/[^\s<>@"'`(),;:]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi, "<address>");
+  for (const local of [...new Set(addresses.map((x) => x.split("@")[0] ?? ""))].sort((x, y) => y.length - x.length)) {
+    if (local.length >= 2) t = t.replace(new RegExp(`(hve-|["\u201c])${escapeRe(local)}(?!\\w|[.-]\\w)`, "gi"), "$1<mailbox>");
+  }
+  for (const ip of findIps(t)) t = swap(t, ip, "<IP address>");
+  return t;
+}
+
+/** Every IP address in a piece of text, longest first, including one glued to a prefix such as "ip6:". */
+function findIps(text: string): string[] {
+  const found = new Set<string>();
+  for (const raw of text.split(/[^0-9a-fA-F:.]+/)) {
+    for (const tok of [raw, raw.replace(/[.:]+$/, "")]) {
+      let rest = tok;
+      while (rest.length >= 3) {
+        if (isIP(rest)) {
+          found.add(rest);
+          break;
+        }
+        const cut = rest.indexOf(":");
+        if (cut === -1) break;
+        rest = rest.slice(cut + 1);
+      }
+    }
+  }
+  return [...found].sort((x, y) => y.length - x.length);
+}
+
 export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: { redact?: boolean } = {}): string {
-  const mask = (addr: string) => (opts.redact ? `${addr.slice(0, 2)}***@${addr.split("@")[1]?.replace(/^[^.]+/, "***") ?? "***"}` : addr);
-  const scrub = (s: string) => (opts.redact ? a.senders.reduce((t, x) => t.split(x.address).join(mask(x.address)), s) : s);
+  const alias = new Map<string, string>();
+  for (const s of a.senders) alias.set(s.address, `Mailbox ${alias.size + 1}`);
+  for (const e of a.exemptions) if (!alias.has(e.address)) alias.set(e.address, `Mailbox ${alias.size + 1}`);
+  const mask = (addr: string) => (opts.redact ? (alias.get(addr) ?? "a mailbox") : addr);
   const out: string[] = [];
   out.push(`# SMTP AUTH cutover runbook: ${opts.redact ? "client tenant" : a.tenant.name}`, "");
   out.push(`Data collected ${a.generated_at.slice(0, 10)}. Microsoft starts refusing password-based SMTP sending around ${deadlines.enforcement_start}. Exemptions cover at most ${deadlines.exemption_cap} mailboxes and end on ${deadlines.exemption_end}.`, "");
@@ -186,8 +245,14 @@ export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: {
       out.push(`- Confidence: **${h.confidence}**. ${h.confidence_reason}`);
       out.push(`- Fix: **${d.plan.route ? ROUTE_LABEL[d.plan.route] : "Needs 1 fact"}**. ${d.plan.rationale}`);
       if (d.plan.blocked_on.length) out.push(`- Blocked on: ${d.plan.blocked_on.join(" ")}`);
-      out.push("", ...d.plan.steps.map((st, i) => `${i + 1}. ${scrub(st)}`), "");
-      out.push("Evidence:", ...s.evidence.filter((e) => h.cited_evidence_ids.includes(e.id) || (e.kind === "catalog" && e.value.id === h.catalog_id)).map((e) => `- [${e.id}] ${scrub(e.summary)}`), "");
+      out.push("", ...d.plan.steps.map((st, i) => `${i + 1}. ${st}`), "");
+      const cited = s.evidence.filter((e) => h.cited_evidence_ids.includes(e.id) || (e.kind === "catalog" && e.value.id === h.catalog_id));
+      // Subject lines, mailbox names, IP addresses and recipient domains describe the client, so a
+      // redacted copy lists only what came from the public device catalog.
+      const shown = opts.redact ? cited.filter((e) => e.kind === "catalog") : cited;
+      out.push("Evidence:", ...shown.map((e) => `- [${e.id}] ${e.summary}`));
+      if (shown.length < cited.length) out.push(`- ${cited.length - shown.length} more ${cited.length - shown.length === 1 ? "item" : "items"} from the client's own mail data, hidden in this shared copy.`);
+      out.push("");
     }
     if (s.verification) out.push(`Follow-up check: ${s.verification.detail}`, "");
   }
@@ -198,7 +263,8 @@ export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: {
     const cut = a.exemptions.filter((e) => !e.included);
     if (cut.length) out.push(`Not on the list (${cut.length}): ${cut.map((e) => mask(e.address)).join(", ")}. ${cut[0]!.excluded_reason}`, "");
   }
-  return out.join("\n");
+  const text = out.join("\n");
+  return opts.redact ? redactText(text, a, alias) : text;
 }
 
 export function clientEmail(a: TenantAnalysis, deadlines: Deadlines): string {

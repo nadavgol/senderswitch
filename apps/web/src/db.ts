@@ -75,7 +75,11 @@ CREATE TABLE IF NOT EXISTS audit_events (
   target_type TEXT, target_id TEXT, detail_json TEXT NOT NULL DEFAULT '{}', result TEXT NOT NULL DEFAULT 'ok', at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deadline_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, source_url TEXT, updated_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, to_email TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS alert_confirms (
+  token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  email TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, to_email TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS processed_events (provider TEXT NOT NULL, event_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (provider, event_id));
 CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL);
 
@@ -97,6 +101,8 @@ export function openDb(path: string): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const d = new DatabaseSync(path);
   d.exec(SCHEMA);
+  // Databases made before outbox rows were tied to an account.
+  if (!d.prepare("PRAGMA table_info(outbox)").all().some((c) => c.name === "account_id")) d.exec("ALTER TABLE outbox ADD COLUMN account_id TEXT");
   instance = d;
   // Deadlines live in a table, never in code: Microsoft has moved them before.
   const now = Date.now();

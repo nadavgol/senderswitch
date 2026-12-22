@@ -20,6 +20,8 @@ export const config = {
     matchModel: env.LLM_MATCH_MODEL ?? "claude-sonnet-5-5",
     visionModel: env.LLM_VISION_MODEL ?? "claude-sonnet-5-5",
     runTokenCap: num(env.LLM_RUN_TOKEN_CAP, 60_000),
+    runCallCap: num(env.LLM_RUN_CALL_CAP, 60),
+    runFailureCap: num(env.LLM_RUN_FAILURE_CAP, 6),
     dailyTokenFloor: num(env.LLM_DAILY_TOKEN_FLOOR, 2_000_000),
     dailyTokensPerTenant: num(env.LLM_DAILY_TOKENS_PER_TENANT, 40_000),
   },

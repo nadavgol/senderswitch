@@ -24,7 +24,7 @@ import { clock } from "../clock.ts";
 import { config } from "../config.ts";
 import { randomToken, tokenHash, uuid } from "../crypto.ts";
 import { all, one, run, tx } from "../db.ts";
-import { audit, deadlines, sendEmail, type Account } from "./accounts.ts";
+import { audit, deadlines, plainName, rateLimit, sendEmail, type Account } from "./accounts.ts";
 import { runMatcher } from "./llm.ts";
 
 export class UserError extends Error {}
@@ -187,7 +187,7 @@ async function raiseAlerts(account: Account, tenant: TenantRow, analysis: Tenant
   const daysLeft = Math.ceil((Date.parse(dl.exemption_end) - clock.now()) / DAY);
   if (daysLeft <= 14 && daysLeft >= 0) {
     const exempt = all<{ address: string }>("SELECT address FROM senders WHERE tenant_id = ? AND status = 'exempted'", tenant.id);
-    if (exempt.length) list.push({ kind: "exemption_expiring", severity: "warning", address: null, message: `${exempt.length} exempted ${exempt.length === 1 ? "mailbox" : "mailboxes"} in ${tenant.display_name} lose the exemption on ${dl.exemption_end}, in ${daysLeft} days.` });
+    if (exempt.length) list.push({ kind: "exemption_expiring", severity: "warning", address: null, message: `${exempt.length} exempted ${exempt.length === 1 ? "mailbox" : "mailboxes"} in ${plainName(tenant.display_name)} lose the exemption on ${dl.exemption_end}, in ${daysLeft} days.` });
   }
   const bucket = Math.floor(clock.now() / DAY);
   const fresh: typeof list = [];
@@ -199,9 +199,13 @@ async function raiseAlerts(account: Account, tenant: TenantRow, analysis: Tenant
   // New-sender notices on a first run would be noise: the report itself is the notice.
   const worth = fresh.filter((a) => a.kind !== "new_sender" || tenant.runs_count > 0);
   if (!worth.length || !account.alert_email) return;
+  if (!rateLimit(`alert-account:${account.id}`, 50, DAY) || !rateLimit(`alert-to:${account.alert_email}`, 50, DAY)) {
+    audit(account.id, "agent", "alert.sent", { tenantId: tenant.id, detail: { reason: "daily alert email limit reached" }, result: "skipped" });
+    return;
+  }
   const urgent = worth.some((a) => a.severity === "urgent");
   try {
-    await sendEmail(account.alert_email, `${urgent ? "Urgent: " : ""}${worth.length} SenderSwitch ${worth.length === 1 ? "alert" : "alerts"} for ${tenant.display_name}`, `${worth.map((a) => `- ${a.message}`).join("\n")}\n\n${config.appUrl}/app/tenants/${tenant.id}`);
+    await sendEmail(account.alert_email, `${urgent ? "Urgent: " : ""}${worth.length} SenderSwitch ${worth.length === 1 ? "alert" : "alerts"} for ${plainName(tenant.display_name)}`, `${worth.map((a) => `- ${a.message}`).join("\n")}\n\n${config.appUrl}/app/tenants/${tenant.id}`, account.id);
     audit(account.id, "agent", "alert.sent", { tenantId: tenant.id, detail: { kinds: worth.map((a) => a.kind), via: ["email"] } });
   } catch (e) {
     audit(account.id, "agent", "alert.sent", { tenantId: tenant.id, detail: { error: String(e) }, result: "failed" });

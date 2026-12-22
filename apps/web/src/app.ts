@@ -6,11 +6,13 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { CATALOG, clientEmail, exemptionBlock, runbookMarkdown, type ConfirmedFacts, type TenantAnalysis } from "../../../packages/engine/src/index.ts";
 import { config } from "./config.ts";
-import { all, one, run } from "./db.ts";
+import { all, one } from "./db.ts";
 import {
   accountForApiKey,
   audit,
+  consumeAlertConfirm,
   consumeMagicLink,
+  createAlertConfirm,
   createMagicLink,
   daysUntil,
   deadlines,
@@ -21,6 +23,7 @@ import {
   rotateApiKey,
   sendEmail,
   sessionUser,
+  setAlertEmail,
   setDeadline,
   validEmail,
   type Account,
@@ -63,6 +66,7 @@ type C = Context<Env>;
 const MSG: Record<string, string> = {
   applied: "Marked as applied. The follow-up check starts from now: upload fresh data in a few days to confirm it.",
   saved: "Saved.",
+  alertcheck: "Check that inbox. Alerts go to the new address once someone opens the link in the email we just sent.",
   submitted: "Recorded. The mailboxes on the list are now marked as exempted.",
   accepted: "Accepted. The plan has been recomputed.",
   rejected: "Rejected. Nothing was changed.",
@@ -171,6 +175,12 @@ export function createApp() {
     setCookie(c, SID, sid, { httpOnly: true, secure: config.production, sameSite: "Lax", path: "/", maxAge: 30 * 86400 });
     return c.redirect("/app");
   });
+  app.get("/alerts/verify", (c) => c.html(V.layout("Confirm alerts", `<h1>Receive SenderSwitch alerts at this address?</h1><form method="post" action="/alerts/verify"><input type="hidden" name="token" value="${V.h(c.req.query("token") ?? "")}"><button class="btn">Yes, send alerts here</button></form>`)));
+  app.post("/alerts/verify", async (c) =>
+    consumeAlertConfirm(str((await c.req.parseBody()).token))
+      ? c.html(V.layout("Confirmed", `<h1>Confirmed</h1><p class="lede">SenderSwitch alerts will be sent to this address.</p>`))
+      : c.html(V.layout("Link expired", `<h1>That link has expired or was already used</h1><p class="lede">Ask for a new one from the SenderSwitch settings page.</p>`), 400),
+  );
   app.post("/logout", async (c) => {
     const u = sessionUser(getCookie(c, SID));
     if (u && str((await c.req.parseBody()).csrf) === u.csrf) {
@@ -430,9 +440,16 @@ export function createApp() {
     const u = c.get("user");
     const email = normEmail(str((await c.req.parseBody()).alert_email));
     if (email && !validEmail(email)) throw new UserError("Enter a valid email address for alerts.");
-    run("UPDATE accounts SET alert_email = ? WHERE id = ?", email || null, u.account.id);
-    audit(u.account.id, u.id, "settings.alert_email");
-    return c.redirect("/app/settings?m=saved");
+    // The user's own address was proved at sign-in. Any other address has to agree first.
+    if (!email || email === u.email || email === u.account.alert_email) {
+      setAlertEmail(u.account.id, email || null);
+      audit(u.account.id, u.id, "settings.alert_email");
+      return c.redirect("/app/settings?m=saved");
+    }
+    if (!rateLimit(`alert-confirm:${u.account.id}`, 5, 3_600_000) || !rateLimit(`alert-confirm-to:${email}`, 3, 86_400_000)) throw new UserError("Too many confirmation emails requested. Try again later.");
+    await sendEmail(email, "Confirm this address for SenderSwitch alerts", `Someone asked for SenderSwitch alerts to be sent to this address. Open this link to agree. It expires in 24 hours.\n\n${createAlertConfirm(u.account.id, email)}\n\nIf you did not expect this, ignore this email and nothing will be sent.`, u.account.id);
+    audit(u.account.id, u.id, "settings.alert_email_requested");
+    return c.redirect("/app/settings?m=alertcheck");
   });
   app.post("/app/settings/api-key", (c) => {
     const u = c.get("user");

@@ -3,10 +3,21 @@
  * Exchange admin center's "SMTP AUTH clients" report. Microsoft does not document the CSV's column
  * names, so columns are found by meaning, not by exact header. See docs/VERIFIED.md.
  */
+import { isIP } from "node:net";
 import { subjectTemplate } from "./tokens.ts";
 import type { Bundle, SmtpAuthRow } from "./types.ts";
 
 export class ParseError extends Error {}
+
+/**
+ * Mailbox addresses end up inside commands a technician copies from the runbook, so only a strict,
+ * anchored shape is accepted: no whitespace, quotes other than an apostrophe, or shell punctuation.
+ */
+const ADDRESS = /^[a-z0-9!#%&'*+/=?^_~-]+(?:\.[a-z0-9!#%&'*+/=?^_~-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+export const validAddress = (a: string) => a.length <= 320 && (a.split("@")[0]?.length ?? 99) <= 64 && ADDRESS.test(a);
+const DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+/** An IP address exactly as given, or null. Anything else could carry text into connector and SPF steps. */
+export const cleanIp = (v: string): string | null => (isIP(v.trim()) ? v.trim().toLowerCase() : null);
 
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -61,7 +72,7 @@ export function smtpAuthCsvToRows(text: string, endDay: string, periodDays: numb
   for (const r of rows.slice(1)) {
     const sender = (r[iSender] ?? "").trim().toLowerCase();
     const count = Number((r[iCount] ?? "").replace(/[^\d.]/g, ""));
-    if (!sender.includes("@") || !Number.isFinite(count) || count <= 0) continue;
+    if (!validAddress(sender) || !Number.isFinite(count) || count <= 0) continue;
     const authText = iAuth === -1 ? "" : (r[iAuth] ?? "");
     // An unlabelled row is treated as Basic: it is safer to check a sender that is fine than to miss one.
     const auth: SmtpAuthRow["auth"] = MODERN.test(authText) && !BASIC.test(authText) ? "oauth" : "basic";
@@ -74,7 +85,8 @@ export function smtpAuthCsvToRows(text: string, endDay: string, periodDays: numb
 
 export function csvToBundle(text: string, opts: { tenantName: string; acceptedDomains?: string[]; now: string; periodDays: number }): Bundle {
   const smtp_auth = smtpAuthCsvToRows(text, opts.now.slice(0, 10), opts.periodDays);
-  const domains = opts.acceptedDomains?.length ? opts.acceptedDomains : [...new Set(smtp_auth.map((r) => r.sender.split("@")[1]!).filter(Boolean))];
+  const given = (opts.acceptedDomains ?? []).map((d) => d.trim().toLowerCase()).filter((d) => DOMAIN.test(d));
+  const domains = given.length ? given : [...new Set(smtp_auth.map((r) => r.sender.split("@")[1]!).filter(Boolean))];
   return {
     schema_version: 1,
     generated_at: opts.now,
@@ -118,13 +130,13 @@ export function parseBundle(json: string, limits = { rows: 200_000 }): Bundle {
   const bundle: Bundle = {
     schema_version: 1,
     generated_at: new Date(generated).toISOString(),
-    tenant: { id: str(tenant.id, 64) || null, name: str(tenant.name, 120) || "Unnamed tenant", accepted_domains: (Array.isArray(tenant.accepted_domains) ? tenant.accepted_domains : []).map((d) => str(d, 255).toLowerCase()).filter(Boolean).slice(0, 500) },
+    tenant: { id: str(tenant.id, 64) || null, name: str(tenant.name, 120) || "Unnamed tenant", accepted_domains: (Array.isArray(tenant.accepted_domains) ? tenant.accepted_domains : []).map((d) => str(d, 255).trim().toLowerCase()).filter((d) => DOMAIN.test(d)).slice(0, 500) },
     sources,
     transport: raw.transport && typeof raw.transport === "object" ? { smtp_client_auth_disabled: typeof (raw.transport as Record<string, unknown>).smtp_client_auth_disabled === "boolean" ? ((raw.transport as Record<string, unknown>).smtp_client_auth_disabled as boolean) : null } : null,
-    mailboxes: arr(raw.mailboxes).slice(0, limits.rows).map((m) => ({ address: str(m.address, 320).toLowerCase(), display_name: str(m.display_name, 200) || null, type: str(m.type, 40) || null, smtp_client_auth_disabled: typeof m.smtp_client_auth_disabled === "boolean" ? m.smtp_client_auth_disabled : null })).filter((m) => m.address.includes("@")),
-    smtp_auth: arr(raw.smtp_auth).slice(0, limits.rows).map((r) => ({ sender: str(r.sender, 320).toLowerCase(), day: day(r.day), auth: (str(r.auth, 10) === "oauth" ? "oauth" : "basic") as SmtpAuthRow["auth"], count: Math.max(0, Math.floor(Number(r.count) || 0)), ...(Number(r.window_days) > 1 ? { window_days: Math.min(180, Math.floor(Number(r.window_days))) } : {}) })).filter((r) => r.sender.includes("@") && r.day && r.count > 0),
-    sign_ins: arr(raw.sign_ins).slice(0, limits.rows).map((s) => ({ sender: str(s.sender, 320).toLowerCase(), time: str(s.time, 40), ip: str(s.ip, 64) || null, basic: s.basic !== false, success: s.success !== false, error: str(s.error, 300) || null })).filter((s) => s.sender.includes("@") && Number.isFinite(Date.parse(s.time))),
-    trace: arr(raw.trace).slice(0, limits.rows).map((t) => ({ sender: str(t.sender, 320).toLowerCase(), time: str(t.time, 40), recipient: str(t.recipient, 320).toLowerCase(), subject: str(t.subject, 300), status: str(t.status, 40) || null, from_ip: str(t.from_ip, 64) || null })).filter((t) => t.sender.includes("@") && Number.isFinite(Date.parse(t.time))),
+    mailboxes: arr(raw.mailboxes).slice(0, limits.rows).map((m) => ({ address: str(m.address, 320).toLowerCase(), display_name: str(m.display_name, 200) || null, type: str(m.type, 40) || null, smtp_client_auth_disabled: typeof m.smtp_client_auth_disabled === "boolean" ? m.smtp_client_auth_disabled : null })).filter((m) => validAddress(m.address)),
+    smtp_auth: arr(raw.smtp_auth).slice(0, limits.rows).map((r) => ({ sender: str(r.sender, 320).toLowerCase(), day: day(r.day), auth: (str(r.auth, 10) === "oauth" ? "oauth" : "basic") as SmtpAuthRow["auth"], count: Math.max(0, Math.floor(Number(r.count) || 0)), ...(Number(r.window_days) > 1 ? { window_days: Math.min(180, Math.floor(Number(r.window_days))) } : {}) })).filter((r) => validAddress(r.sender) && r.day && r.count > 0),
+    sign_ins: arr(raw.sign_ins).slice(0, limits.rows).map((s) => ({ sender: str(s.sender, 320).toLowerCase(), time: str(s.time, 40), ip: cleanIp(str(s.ip, 64)), basic: s.basic !== false, success: s.success !== false, error: str(s.error, 300) || null })).filter((s) => validAddress(s.sender) && Number.isFinite(Date.parse(s.time))),
+    trace: arr(raw.trace).slice(0, limits.rows).map((t) => ({ sender: str(t.sender, 320).toLowerCase(), time: str(t.time, 40), recipient: str(t.recipient, 320).toLowerCase(), subject: str(t.subject, 300), status: str(t.status, 40) || null, from_ip: cleanIp(str(t.from_ip, 64)) })).filter((t) => validAddress(t.sender) && Number.isFinite(Date.parse(t.time))),
   };
   // The collection script cannot fetch the SMTP AUTH clients report (Microsoft offers no API for it),
   // so it passes the exported CSV through untouched and it is parsed here, by the same code as a direct upload.

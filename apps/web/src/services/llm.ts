@@ -44,12 +44,45 @@ export interface Llm {
 let client: Anthropic | null = null;
 const anthropic = () => (client ??= new Anthropic());
 
-function usable<T>(res: { stop_reason: string | null; parsed_output: T | null }): T {
+const MATCH_MAX_TOKENS = 4000;
+const LABEL_MAX_TOKENS = 2000;
+
+/** An answer that arrived, and was billed, but cannot be used. Carries its cost so the caps still count it. */
+export class UnusableAnswer extends Error {
+  readonly tokensIn: number;
+  readonly tokensOut: number;
+  constructor(message: string, tokensIn: number, tokensOut: number) {
+    super(message);
+    this.tokensIn = tokensIn;
+    this.tokensOut = tokensOut;
+  }
+}
+
+interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+}
+const inputTokens = (u: Usage) => u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+
+function usable<T>(res: { stop_reason: string | null; parsed_output: T | null; usage: Usage }): T {
+  const fail = (why: string) => new UnusableAnswer(why, inputTokens(res.usage), res.usage.output_tokens);
   // A classifier decline arrives as a normal response: check before reading the content.
-  if (res.stop_reason === "refusal") throw new Error("the model declined this request");
-  if (res.stop_reason === "max_tokens") throw new Error("the model's answer was cut off");
-  if (!res.parsed_output) throw new Error("the model's answer did not match the schema");
+  if (res.stop_reason === "refusal") throw fail("the model declined this request");
+  if (res.stop_reason === "max_tokens") throw fail("the model's answer was cut off");
+  if (!res.parsed_output) throw fail("the model's answer did not match the schema");
   return res.parsed_output;
+}
+
+/**
+ * What a failed call is charged against the caps. An HTTP error is not billed. Anything else (a lost
+ * connection, or an answer the SDK could not parse) may have been, so it is charged at the worst case.
+ */
+function failedCost(e: unknown, worst: { in: number; out: number }): { in: number; out: number } {
+  if (e instanceof UnusableAnswer) return { in: e.tokensIn, out: e.tokensOut };
+  if (e instanceof Anthropic.APIError && e.status) return { in: 0, out: 0 };
+  return worst;
 }
 
 /** The real implementation. Tests replace it with setLlm(). */
@@ -58,7 +91,7 @@ const claude: Llm = {
     const model = config.llm.matchModel;
     const res = await anthropic().messages.parse({
       model,
-      max_tokens: 4000,
+      max_tokens: MATCH_MAX_TOKENS,
       output_config: { effort: "medium", format: zodOutputFormat(MatchSchema) },
       system: [{ type: "text", text: MATCH_SYSTEM, cache_control: { type: "ephemeral" } }],
       messages: [
@@ -77,18 +110,18 @@ const claude: Llm = {
       ],
     });
     const out = usable(res);
-    return { hypotheses: out.hypotheses, tokensIn: res.usage.input_tokens + (res.usage.cache_read_input_tokens ?? 0) + (res.usage.cache_creation_input_tokens ?? 0), tokensOut: res.usage.output_tokens, model: res.model };
+    return { hypotheses: out.hypotheses, tokensIn: inputTokens(res.usage), tokensOut: res.usage.output_tokens, model: res.model };
   },
   async readLabel(image, mediaType) {
     const model = config.llm.visionModel;
     const res = await anthropic().messages.parse({
       model,
-      max_tokens: 2000,
+      max_tokens: LABEL_MAX_TOKENS,
       output_config: { effort: "low", format: zodOutputFormat(LabelSchema) },
       system: LABEL_SYSTEM,
       messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: mediaType, data: image.toString("base64") } }, { type: "text", text: "Read the make, model and firmware version from this photo." }] }],
     });
-    return { reading: usable(res), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens, model: res.model };
+    return { reading: usable(res), tokensIn: inputTokens(res.usage), tokensOut: res.usage.output_tokens, model: res.model };
   },
 };
 
@@ -115,15 +148,17 @@ export function underDailyCap(accountId: string): boolean {
 /** A matcher for one run, with the run and daily caps applied. `allow` is checked before every call. */
 export function runMatcher(accountId: string, runId: string): { matcher: Matcher; allow: () => boolean } | null {
   if (!llmAvailable()) return null;
+  const calls = (extra = "") => Number(one<{ n: number }>(`SELECT COUNT(*) AS n FROM llm_calls WHERE run_id = ?${extra}`, runId)?.n ?? 0);
   return {
-    allow: () => !config.llm.killSwitch && spent("run_id = ?", runId) < config.llm.runTokenCap && underDailyCap(accountId),
+    allow: () => !config.llm.killSwitch && calls() < config.llm.runCallCap && calls(" AND ok = 0") < config.llm.runFailureCap && spent("run_id = ?", runId) < config.llm.runTokenCap && underDailyCap(accountId),
     matcher: async (input) => {
       try {
         const r = await active().match(input);
         record(accountId, runId, "match", r.model, r.tokensIn, r.tokensOut, true);
         return r.hypotheses;
       } catch (e) {
-        record(accountId, runId, "match", config.llm.matchModel, 0, 0, false);
+        const cost = failedCost(e, { in: Math.ceil((MATCH_SYSTEM.length + JSON.stringify(input).length) / 3), out: MATCH_MAX_TOKENS });
+        record(accountId, runId, "match", config.llm.matchModel, cost.in, cost.out, false);
         // Typed SDK errors, most specific first. The engine retries once and then flags the item for review.
         if (e instanceof Anthropic.RateLimitError) throw new Error("the model is rate limited right now");
         if (e instanceof Anthropic.AuthenticationError) throw new Error("the model API credentials are not valid");
@@ -140,8 +175,9 @@ export async function readLabel(accountId: string, image: Buffer, mediaType: Par
     const r = await active().readLabel(image, mediaType);
     record(accountId, null, "label", r.model, r.tokensIn, r.tokensOut, true);
     return r.reading;
-  } catch {
-    record(accountId, null, "label", config.llm.visionModel, 0, 0, false);
+  } catch (e) {
+    const cost = failedCost(e, { in: 5000, out: LABEL_MAX_TOKENS });
+    record(accountId, null, "label", config.llm.visionModel, cost.in, cost.out, false);
     return null;
   }
 }

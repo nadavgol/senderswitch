@@ -58,12 +58,20 @@ export function audit(accountId: string, actor: string, action: string, opts: { 
   );
 }
 
-// ---------- email (Resend when configured; always recorded in the outbox) ----------
+// ---------- email (Resend when configured; every send is recorded in the outbox) ----------
 
-export async function sendEmail(to: string, subject: string, body: string): Promise<void> {
+const OUTBOX_TTL = 30 * 86_400_000;
+
+/**
+ * The outbox keeps who was written to and when. The body is kept only in local use with no email
+ * provider, because sign-in and confirmation emails contain working links.
+ */
+export async function sendEmail(to: string, subject: string, body: string, accountId: string | null = null): Promise<void> {
   const safe = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
   if (!validEmail(to)) throw new Error("invalid recipient");
-  run("INSERT INTO outbox (to_email, subject, body, at) VALUES (?, ?, ?, ?)", safe(to), safe(subject).slice(0, 200), body, clock.now());
+  const keepBody = !config.production && !config.email.resendKey;
+  run("INSERT INTO outbox (account_id, to_email, subject, body, at) VALUES (?, ?, ?, ?, ?)", accountId, safe(to), safe(subject).slice(0, 200), keepBody ? body : "", clock.now());
+  run("DELETE FROM outbox WHERE at < ?", clock.now() - OUTBOX_TTL);
   if (!config.email.resendKey) return;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -71,6 +79,34 @@ export async function sendEmail(to: string, subject: string, body: string): Prom
     body: JSON.stringify({ from: config.email.from, to: [safe(to)], subject: safe(subject).slice(0, 200), text: body }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
+}
+
+/** A client name made safe for outgoing email: one short line that no mail program turns into a link. */
+export const plainName = (s: string) => s.replace(/[^\p{L}\p{N} &'(),-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "a client";
+
+// ---------- alert address (used only after its owner opens an emailed link) ----------
+
+const ALERT_CONFIRM_TTL = 24 * 3_600_000;
+
+/** Replaces any earlier unconfirmed address for the account and returns the link to send to the new one. */
+export function createAlertConfirm(accountId: string, email: string): string {
+  const token = randomToken(32);
+  run("DELETE FROM alert_confirms WHERE account_id = ? OR expires_at < ?", accountId, clock.now());
+  run("INSERT INTO alert_confirms (token_hash, account_id, email, expires_at) VALUES (?, ?, ?, ?)", tokenHash(token), accountId, normEmail(email), clock.now() + ALERT_CONFIRM_TTL);
+  return `${config.appUrl}/alerts/verify?token=${token}`;
+}
+export const pendingAlertEmail = (accountId: string) => one<{ email: string }>("SELECT email FROM alert_confirms WHERE account_id = ? AND expires_at >= ?", accountId, clock.now())?.email ?? null;
+export function setAlertEmail(accountId: string, email: string | null) {
+  run("DELETE FROM alert_confirms WHERE account_id = ?", accountId);
+  run("UPDATE accounts SET alert_email = ? WHERE id = ?", email, accountId);
+}
+export function consumeAlertConfirm(token: string): boolean {
+  if (!token || token.length > 100) return false;
+  const row = one<{ account_id: string; email: string; expires_at: number }>("SELECT * FROM alert_confirms WHERE token_hash = ?", tokenHash(token));
+  if (!row || row.expires_at < clock.now()) return false;
+  setAlertEmail(row.account_id, row.email);
+  audit(row.account_id, "alert_recipient", "settings.alert_email_confirmed");
+  return true;
 }
 
 // ---------- sign-in ----------
@@ -143,6 +179,12 @@ export function accountForApiKey(key: string | undefined): Account | null {
 /** Deletes the account and everything it owns, including its audit log. */
 export function deleteAccount(accountId: string) {
   tx(() => {
+    // Sign-in emails are sent before an account is known, so they are matched by address.
+    for (const u of all<{ email: string }>("SELECT email FROM users WHERE account_id = ?", accountId)) {
+      run("DELETE FROM outbox WHERE to_email = ?", u.email);
+      run("DELETE FROM magic_links WHERE email = ?", u.email);
+    }
+    run("DELETE FROM outbox WHERE account_id = ?", accountId);
     run("DELETE FROM accounts WHERE id = ?", accountId);
     for (const t of ["audit_events", "alerts", "llm_calls", "share_links", "runs"]) run(`DELETE FROM ${t} WHERE account_id = ?`, accountId);
   });

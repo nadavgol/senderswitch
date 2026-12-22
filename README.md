@@ -19,7 +19,7 @@ npm start         # http://localhost:3000
 Sign in with any email address. With no email provider configured, the sign-in link is shown on the page. Go to Upload and choose `demo-bundle.json`.
 
 ```sh
-npm test          # 46 tests: the 22 agent cases from the spec, plus the web app
+npm test          # 54 tests: the 22 agent cases from the spec, plus the web app
 npm run typecheck
 ```
 
@@ -58,7 +58,7 @@ The device catalog is `packages/engine/catalog.json`: 31 device and app families
 
 - The uploaded file is parsed in memory and never stored.
 - Before analysis, subjects are reduced to templates (device names kept, email addresses and numbers removed) and recipients to their domain. The collection script already strips recipient addresses before the file leaves the tenant.
-- Stored: sender addresses, counts, source IP addresses, subject templates, recipient domains, and the analysis.
+- Stored: sender addresses, counts, source IP addresses, subject templates (only device names and a fixed list of common words are kept), recipient domains, and the analysis.
 - Label photos sent through a confirm link are read by the model in memory and discarded. Only the make, model and firmware read from them are kept.
 - Evidence summaries for uncertain senders are sent to the Claude API when a key is configured. Set `LLM_DISABLED=1` to stop that.
 - The audit log is append-only: the database refuses updates and deletes. Deleting the account removes everything, the log included.
@@ -69,7 +69,7 @@ Copy `.env.example` to `.env`. Nothing is required locally. In production set `A
 
 ## Deploy
 
-One container, SQLite on a mounted disk. `render.yaml` is a Render blueprint; the `Dockerfile` works anywhere. Point a Stripe webhook at `/webhooks/stripe` for `checkout.session.completed` and `customer.subscription.deleted`.
+One container, SQLite on a mounted disk. `render.yaml` is a Render blueprint; the `Dockerfile` works anywhere. Point a Stripe webhook at `/webhooks/stripe` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `charge.refunded` and `customer.subscription.deleted`.
 
 ## Layout
 

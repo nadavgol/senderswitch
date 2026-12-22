@@ -105,22 +105,53 @@ export function extractTokens(text: string): DeviceToken[] {
 export const looksLikeScript = (text: string) => SCRIPT_HINT.test(text);
 
 /**
- * Turns a subject into a template that is safe to store: device tokens are kept, email addresses and
- * digit runs are replaced. Raw subjects never reach the database.
+ * Words a stored subject template may contain: product vocabulary the token rules read, plus generic
+ * words that describe what a device or job is doing. Every other word is replaced, because subjects
+ * routinely carry people's names, client names and matter references.
+ */
+const SAFE_WORDS = new Set(
+  `scan scanned scanner scanning scans copier mfp mfd printer print printed copy fax to e-mail email mail from message messages
+sent send sending by the a an of on at in for your you new document documents attached attachment file files image images pdf
+received job jobs completed complete failed failure succeeded success successful finished error errors warning warnings cron
+backup backups alert alerts notification notifications monitor monitoring no-reply noreply automation automated report reports
+daily weekly monthly nightly summary status invoice invoices statement statements order orders receipt receipts payment reminder
+test device low toner paper jam battery power ups apc server system service task tasks scheduled schedule update updates ready
+replication vm vms object objects volume disk drive network security user
+is has was with and or not no re fw fwd ref id page pages
+canon ricoh aficio konica minolta bizhub km xerox kyocera hp hewlett packard laserjet officejet pagewide sharp brother lexmark
+toshiba epson fuji film fujifilm apeos apeosport quickbooks intuit sage wordpress wp wp-mail woocommerce veeam synology
+diskstation qnap powerchute sql database agent papercut idrac ilo dell hpe microsoft
+imagerunner advance imageclass i-sensys altalink versalink workcentre taskalfa ecosys enterprise managed flow pro color
+e-studio estudio workforce dx adv ir ir-adv mx bp mfc dcp ads im mp`
+    .split(/\s+/)
+    .filter(Boolean),
+);
+
+/**
+ * Turns a subject into a template that is safe to store. Recognised model and app names are kept whole,
+ * words on the allowlist are kept, email addresses become <email>, numbers become # and every other
+ * word becomes _. Raw subjects never reach the database. Running it twice gives the same result.
  */
 export function subjectTemplate(subject: string): string {
   const keep: string[] = [];
-  let s = subject;
-  for (const t of extractTokens(subject)) {
-    if (t.level !== "model") continue;
+  let s = subject.replace(/\u0000/g, " ");
+  for (const t of extractTokens(s)) {
+    // A whole match is only kept when it is a short product name. Rules that can span other words are not.
+    if ((t.level !== "model" && t.level !== "app") || t.text.length > 40 || t.text.split(" ").length > 5) continue;
     const i = s.indexOf(t.text);
     if (i === -1) continue;
     s = `${s.slice(0, i)}\u0000${keep.push(t.text) - 1}\u0000${s.slice(i + t.text.length)}`;
   }
+  const word = (w: string) => (SAFE_WORDS.has(w.toLowerCase()) ? w : /^\d$/.test(w) ? w : /^\d+$/.test(w) ? "#" : "_");
   s = s
-    .replace(/[^\s<>@"']+@[^\s<>@"']+\.[a-z]{2,}/gi, "<email>")
-    .replace(/\d{2,}/g, "#")
-    .replace(/\u0000(#|\d)\u0000/g, (_, i: string) => keep[i === "#" ? 0 : Number(i)] ?? "");
+    .split(/(\u0000\d+\u0000)/)
+    .map((part) => {
+      const kept = /^\u0000(\d+)\u0000$/.exec(part);
+      if (kept) return keep[Number(kept[1])] ?? "";
+      return part.replace(/[^\s<>@"']+@[^\s<>@"']+\.[a-z]{2,}/gi, "<email>").replace(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu, word);
+    })
+    .join("")
+    .replace(/_(?:[\s,.;:/-]*_)+/g, "_");
   return clean(s).slice(0, 90);
 }
 

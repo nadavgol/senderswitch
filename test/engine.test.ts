@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyse, CATALOG, csvToBundle, exemptionBlock, extractTokens, parseBundle, runbookMarkdown, subjectTemplate, TOKEN_CATALOG_IDS, type Matcher, type PriorSender, type TenantAnalysis } from "../packages/engine/src/index.ts";
+import { analyse, CATALOG, cleanIp, csvToBundle, exemptionBlock, extractTokens, parseBundle, psQuote, runbookMarkdown, subjectTemplate, TOKEN_CATALOG_IDS, validAddress, type Matcher, type PriorSender, type TenantAnalysis } from "../packages/engine/src/index.ts";
 import { CASES, dayOffset, DEADLINES, makeBundle, NOW, TEST_CATALOG, type SenderSpec } from "./fixtures.ts";
 
 const run = (senders: SenderSpec[], extra: { prior?: Map<string, PriorSender>; matcher?: Matcher; allowLlm?: () => boolean; over?: Parameters<typeof makeBundle>[1] } = {}) =>
@@ -225,4 +225,38 @@ test("every catalog id the token rules can produce exists in the shipped catalog
   const b = parseBundle(JSON.stringify(makeBundle([CASES.canon])));
   assert.equal(b.smtp_auth.length, 40);
   assert.throws(() => parseBundle("{}"), /not a SenderSwitch bundle/);
+});
+
+test("redacted runbooks carry no mailbox, name, domain or IP address anywhere", async () => {
+  const all = [CASES.canon, CASES.konica, CASES.konicaInternal, CASES.frontdesk, CASES.script];
+  const a = await run(all);
+  for (const s of a.senders) for (const d of s.devices) d.plan.rationale += ` Seen at ${s.address} from 2001:db8::5 and 203.0.113.14, SPF ip6:2001:db8::5.`;
+  const md = runbookMarkdown(a, DEADLINES, { redact: true });
+  for (const x of all) {
+    const [local] = x.address.split("@");
+    assert.ok(!md.includes(x.address), x.address);
+    assert.ok(!md.includes(`hve-${local}`), `hve-${local}`);
+    assert.ok(!md.includes(`"${local}"`), local);
+  }
+  assert.doesNotMatch(md, /contoso|fabrikam|203\.0\.113|2001:db8/i);
+  assert.match(md, /Canon/, "the device is still named");
+  assert.match(md, /hidden in this shared copy/);
+});
+
+test("stored subjects keep only known words", () => {
+  assert.equal(subjectTemplate("Scan for Jane Doe re Smith v Jones 4411"), "Scan for _ re _ #");
+  assert.doesNotMatch(subjectTemplate("APC Margaret Thatcher divorce papers UPS"), /Margaret|divorce/);
+  const once = subjectTemplate("Message from KM_C450i for Dana");
+  assert.match(once, /KM_C450i/);
+  assert.doesNotMatch(once, /Dana/);
+  assert.equal(subjectTemplate(once), once, "running it twice changes nothing");
+});
+
+test("addresses and IPs that could carry a command are dropped, and the rest are quoted", async () => {
+  for (const bad of ["a;calc@contoso.com", "$(calc)@contoso.com", "a b@contoso.com", "a`b@contoso.com", "a@contoso.com;calc", 'a"b@contoso.com', "a|b@contoso.com", "a@contoso.com\nx"]) assert.equal(validAddress(bad), false, bad);
+  for (const good of ["scanner@contoso.com", "o'brien@contoso.com", "copy-room.2+x@mail.contoso.co.uk"]) assert.equal(validAddress(good), true, good);
+  assert.equal(cleanIp("203.0.113.14; calc"), null);
+  assert.equal(cleanIp("2001:DB8::5"), "2001:db8::5");
+  assert.equal(psQuote("o'brien@contoso.com"), "'o''brien@contoso.com'");
+  assert.match(runbookMarkdown(await run([CASES.canon]), DEADLINES), /-Identity 'scanner@contoso\.com'/);
 });
