@@ -139,8 +139,13 @@ async function analyseAndStore(account: Account, tenant: TenantRow, bundle: Bund
       let status: PriorSender["status"] = row?.status ?? "found";
       let appliedAt = row?.applied_at ?? null;
       let rejected = row?.rejected_json ?? "[]";
+      let confirmed = row?.confirmed_json ?? null;
       if (s.reopened) {
-        rejected = JSON.stringify([...(JSON.parse(rejected) as unknown[]), s.reopened]);
+        // On a shared mailbox nothing was disproved: every device is simply unchecked again.
+        if (s.reopened.shared && confirmed) {
+          const c = JSON.parse(confirmed) as ConfirmedFacts;
+          confirmed = JSON.stringify({ ...c, devices: c.devices?.map((d) => ({ ...d, done_day: null })) });
+        } else rejected = JSON.stringify([...(JSON.parse(rejected) as unknown[]), s.reopened]);
         status = "found";
         appliedAt = null;
         audit(account.id, "agent", "verification.reopened", { tenantId: tenant.id, targetType: "sender", targetId: row?.id, detail: { rejected: s.reopened, check: s.verification?.detail } });
@@ -154,7 +159,7 @@ async function analyseAndStore(account: Account, tenant: TenantRow, bundle: Bund
       const before = row ? parseAnalysis(row).devices?.[0]?.plan?.route : undefined;
       const after = s.devices[0]?.plan.route ?? null;
       if (row) {
-        run("UPDATE senders SET status = ?, applied_at = ?, rejected_json = ?, analysis_json = ?, rows_json = COALESCE(?, rows_json), updated_at = ? WHERE id = ?", status, appliedAt, rejected, JSON.stringify(s), rows ? JSON.stringify(rows) : null, now, row.id);
+        run("UPDATE senders SET status = ?, applied_at = ?, rejected_json = ?, confirmed_json = ?, analysis_json = ?, rows_json = COALESCE(?, rows_json), updated_at = ? WHERE id = ?", status, appliedAt, rejected, confirmed, JSON.stringify(s), rows ? JSON.stringify(rows) : null, now, row.id);
         if (before !== undefined && before !== after) audit(account.id, "agent", "plan.changed", { tenantId: tenant.id, targetType: "sender", targetId: row.id, detail: { before: before ?? null, after, evidence_ids: s.devices[0]?.hypothesis.cited_evidence_ids ?? [] } });
       } else {
         const id = uuid();
@@ -324,6 +329,8 @@ export function markApplied(account: Account, userId: string, senderId: string, 
   const s = getSender(account.id, senderId);
   if (!s) throw new UserError("That sender was not found.");
   if (!parseAnalysis(s).devices?.[0]?.plan.route) throw new UserError("There is no chosen fix to mark as applied yet. Supply the missing fact first.");
+  const shared = parseAnalysis(s).shared;
+  if (shared?.state === "yes" && !shared.all_done) throw new UserError(shared.total === null ? "Several devices share this mailbox. Say how many there are and mark each one as moved first." : `This mailbox has ${shared.total} devices and ${shared.done} marked as moved. Mark each one as moved first.`);
   run("UPDATE senders SET status = 'in_progress', applied_at = ?, applied_by = ?, applied_note = ?, updated_at = ? WHERE id = ?", clock.now(), userId, note.slice(0, 500) || null, clock.now(), s.id);
   audit(account.id, userId, "fix.applied", { tenantId: s.tenant_id, targetType: "sender", targetId: s.id, detail: { note: note.slice(0, 500) } });
 }
@@ -359,6 +366,7 @@ export interface Submission {
   device_text: string;
   static_ip: boolean | null;
   external_recipients: boolean | null;
+  device_count: number | null;
   /** What the vision model read from the photo, if one was sent. The photo itself is not kept. */
   extracted: { make: string | null; model: string | null; firmware: string | null } | null;
 }
@@ -394,10 +402,58 @@ export async function recordFacts(account: Account, userId: string, senderId: st
   if (facts.kind && kinds.includes(facts.kind)) merged.kind = facts.kind;
   if (typeof facts.static_ip === "boolean") merged.static_ip = facts.static_ip;
   if (typeof facts.external_recipients === "boolean") merged.external_recipients = facts.external_recipients;
+  if (facts.device_count != null) {
+    if (!Number.isInteger(facts.device_count) || facts.device_count < 1 || facts.device_count > MAX_DEVICES) throw new UserError(`Enter a whole number of devices from 1 to ${MAX_DEVICES}.`);
+    if (facts.device_count < (merged.devices?.length ?? 0)) throw new UserError(`${merged.devices!.length} devices are already listed on this mailbox. Remove one first.`);
+    merged.device_count = facts.device_count;
+  }
+  // On a shared mailbox a make and model describe one device out of several, so they join the list.
+  if (((merged.device_count ?? 1) > 1 || merged.devices?.length) && (merged.make || merged.model)) {
+    if (!merged.make || !merged.model) throw new UserError("Give both the make and the model for a device on a shared mailbox.");
+    merged.devices = [...(merged.devices ?? []), { id: uuid(), make: merged.make, model: merged.model, firmware: merged.firmware ?? null, kind: merged.kind ?? "mfp", done_day: null }];
+    if (merged.devices.length > MAX_DEVICES) throw new UserError(`A mailbox can list up to ${MAX_DEVICES} devices.`);
+    if (merged.device_count) merged.device_count = Math.max(merged.device_count, merged.devices.length);
+    delete merged.make;
+    delete merged.model;
+    delete merged.firmware;
+    delete merged.kind;
+  }
   run("UPDATE senders SET confirmed_json = ?, updated_at = ? WHERE id = ?", JSON.stringify(merged), clock.now(), s.id);
   if (log) audit(account.id, userId, "facts.recorded", { tenantId: s.tenant_id, targetType: "sender", targetId: s.id, detail: { ...facts } });
   await reanalyse(account, s.tenant_id, "agent");
 }
+
+const MAX_DEVICES = 20;
+
+/**
+ * Changes one device on a shared mailbox: marks it moved or not moved, or removes it from the list.
+ * `key` is the id of a recorded device, or "make|model" for one found in the evidence, which is
+ * recorded when it is first marked.
+ */
+export async function updateDevice(account: Account, userId: string, senderId: string, key: string, action: "done" | "undo" | "remove") {
+  const s = getSender(account.id, senderId);
+  if (!s) throw new UserError("That sender was not found.");
+  const confirmed = (s.confirmed_json ? JSON.parse(s.confirmed_json) : {}) as ConfirmedFacts;
+  const devices = [...(confirmed.devices ?? [])];
+  let device = devices.find((d) => d.id === key);
+  if (!device && action === "done") {
+    const found = parseAnalysis(s).devices.find((d) => !d.device_id && deviceKey(d) === key)?.hypothesis;
+    if (found?.make && found.model) {
+      device = { id: uuid(), make: found.make, model: found.model, firmware: null, kind: found.kind, done_day: null };
+      devices.push(device);
+      // The same device may have been typed in before the mailbox was known to be shared.
+      if (confirmed.make === found.make && confirmed.model === found.model) for (const k of ["make", "model", "firmware", "kind"] as const) delete confirmed[k];
+    }
+  }
+  if (!device) throw new UserError("That device is not on this mailbox's list. Add it with its make and model first.");
+  if (action !== "done" && (s.status === "in_progress" || s.status === "verified_clear")) throw new UserError("The whole mailbox is already marked as fixed and is being checked.");
+  if (action !== "remove") device.done_day = action === "done" ? new Date(clock.now()).toISOString().slice(0, 10) : null;
+  const next: ConfirmedFacts = { ...confirmed, devices: action === "remove" ? devices.filter((d) => d !== device) : devices };
+  run("UPDATE senders SET confirmed_json = ?, updated_at = ? WHERE id = ?", JSON.stringify(next), clock.now(), s.id);
+  audit(account.id, userId, { done: "device.moved", undo: "device.not_moved", remove: "device.removed" }[action], { tenantId: s.tenant_id, targetType: "sender", targetId: s.id, detail: { make: device.make, model: device.model } });
+  await reanalyse(account, s.tenant_id, "agent");
+}
+export const deviceKey = (d: SenderResult["devices"][number]) => d.device_id ?? `${d.hypothesis.make ?? ""}|${d.hypothesis.model ?? ""}`;
 
 // ---------- exemptions ----------
 

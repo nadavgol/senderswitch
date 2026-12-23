@@ -1,7 +1,7 @@
 /** Server-rendered HTML. Every value that came from a tenant, an upload or a form goes through h(). */
 import { CATALOG, MS, ROUTE_LABEL, type Deadlines, type SenderResult } from "../../../packages/engine/src/index.ts";
 import { pendingAlertEmail, type SessionUser } from "./services/accounts.ts";
-import type { ConfirmationRow, ExemptionView, SenderRow, Submission, TenantRow } from "./services/runs.ts";
+import { deviceKey, type ConfirmationRow, type ExemptionView, type SenderRow, type Submission, type TenantRow } from "./services/runs.ts";
 
 export const h = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const day = (ms: number | null) => (ms ? new Date(ms).toISOString().slice(0, 10) : "never");
@@ -216,7 +216,7 @@ export function tenantPage(u: SessionUser, t: TenantRow, senders: { row: SenderR
     .map(({ row, a }) => {
       const d = a.devices[0];
       const fix = d?.plan.route ? ROUTE_LABEL[d.plan.route] : `<b>Needs 1 fact:</b> ${h(a.needs_fact ?? "")}`;
-      return `<tr><td><a href="/app/senders/${h(row.id)}">${h(row.address)}</a><br><span class="mute">${h(deviceTitle(a))}</span>${a.split_recommended ? ' <span class="chip warn">2 devices</span>' : ""}</td><td>${bandChip(d?.hypothesis.confidence)}</td><td>${d?.plan.route ? h(fix) : fix}${a.awaiting_analysis ? '<br><span class="mute">Awaiting analysis</span>' : ""}</td><td class="num">${a.basic_last_30d}</td><td>${statusChip(row.status)}</td></tr>`;
+      return `<tr><td><a href="/app/senders/${h(row.id)}">${h(row.address)}</a><br><span class="mute">${h(deviceTitle(a))}</span>${a.shared?.state === "yes" ? ` <span class="chip warn">${a.shared.total ?? `${a.shared.known} or more`} devices, ${a.shared.done} moved</span>` : a.shared?.state === "possible" ? ' <span class="chip warn">may be shared</span>' : ""}</td><td>${bandChip(d?.hypothesis.confidence)}</td><td>${d?.plan.route ? h(fix) : fix}${a.awaiting_analysis ? '<br><span class="mute">Awaiting analysis</span>' : ""}</td><td class="num">${a.basic_last_30d}</td><td>${statusChip(row.status)}</td></tr>`;
     })
     .join("");
   return layout(
@@ -232,12 +232,16 @@ ${notes.length ? `<div class="card"><h3>Data that was missing</h3><ul>${notes.ma
 }
 
 export function senderPage(u: SessionUser, t: TenantRow, row: SenderRow, a: SenderResult, pending: ConfirmationRow[], timeline: { at: number; actor: string; action: string; detail_json: string }[], msg?: string): string {
+  const deviceForm = (d: SenderResult["devices"][number]) =>
+    d.hypothesis.make && d.hypothesis.model
+      ? `<form class="row" method="post" action="/app/senders/${h(row.id)}/devices">${csrf(u)}<input type="hidden" name="device" value="${h(deviceKey(d))}">${d.done_day ? `<b>Moved on ${h(d.done_day)}</b> <button class="btn small ghost" name="action" value="undo">Not moved after all</button>` : '<button class="btn small" name="action" value="done">Mark this device as moved</button>'}${d.device_id ? ' <button class="btn small ghost" name="action" value="remove">Remove from the list</button>' : ""}</form>`
+      : '<p class="mute">Add this device with its make and model below before marking it as moved.</p>';
   const devices = a.devices
     .map((d) => {
       const hy = d.hypothesis;
       const cited = a.evidence.filter((e) => hy.cited_evidence_ids.includes(e.id) || (e.kind === "catalog" && e.value.id === hy.catalog_id));
       return `<div class="card"><h3>${h([hy.make, hy.model].filter(Boolean).join(" ") || hy.role)} ${bandChip(hy.confidence)}</h3>
-<p>${h(hy.confidence_reason)} <span class="mute">Proposed by ${hy.source === "llm" ? "the model, scored by rules" : "rules"}.</span></p>
+${a.shared?.state === "yes" ? deviceForm(d) : ""}<p>${h(hy.confidence_reason)} <span class="mute">Proposed by ${hy.source === "llm" ? "the model, scored by rules" : "rules"}.</span></p>
 <p><b>Fix: ${h(d.plan.route ? ROUTE_LABEL[d.plan.route] : "Needs 1 fact")}</b><br>${h(d.plan.rationale)}</p>
 <p class="mute">Gates: OAuth ${h(String(d.plan.gates.oauth).replace("_", " "))}. Static IP ${h(d.plan.gates.static_ip)}. Outside recipients ${d.plan.gates.external_recipients === null ? "unknown" : d.plan.gates.external_recipients ? "yes" : "no"}.</p>
 <ol class="steps">${d.plan.steps.map((st) => `<li>${md(st).replace(/^<p>|<\/p>$/g, "")}</li>`).join("")}</ol>
@@ -245,13 +249,14 @@ export function senderPage(u: SessionUser, t: TenantRow, row: SenderRow, a: Send
 <h3>Note for the client</h3><p>${h(d.plan.client_note)}</p></div>`;
     })
     .join("");
+  const sh = a.shared;
   const confs = pending
     .map((c) => {
       const sub = JSON.parse(c.submitted_json ?? "{}") as Submission;
       const yn = (v: boolean | null, name: string) => `<select name="${name}"><option value="">Not sure</option><option value="yes"${v === true ? " selected" : ""}>Yes</option><option value="no"${v === false ? " selected" : ""}>No</option></select>`;
       return `<div class="card"><h3>Confirmation waiting for you</h3><p>The office wrote: <b>${h(sub.device_text || "(nothing)")}</b>${sub.extracted ? `<br>Read from their photo: ${h([sub.extracted.make, sub.extracted.model].filter(Boolean).join(" ") || "nothing legible")}${sub.extracted.firmware ? `, firmware ${h(sub.extracted.firmware)}` : ""}` : ""}</p>
 <form method="post" action="/app/confirmations/${h(c.id)}">${csrf(u)}<div class="row"><input name="make" placeholder="Make" value="${h(sub.extracted?.make ?? "")}"><input name="model" placeholder="Model" value="${h(sub.extracted?.model ?? "")}"><input name="firmware" placeholder="Firmware" value="${h(sub.extracted?.firmware ?? "")}"></div>
-<div class="row" style="margin-top:8px">Fixed IP ${yn(sub.static_ip, "static_ip")} Emails outside the company ${yn(sub.external_recipients, "external")}</div>
+<div class="row" style="margin-top:8px">Fixed IP ${yn(sub.static_ip, "static_ip")} Emails outside the company ${yn(sub.external_recipients, "external")} Devices on this mailbox <input type="number" name="device_count" min="1" max="20" value="${h(String(sub.device_count ?? ""))}"></div>
 <p><button class="btn" name="decision" value="accept">Accept and recompute the plan</button> <button class="btn ghost" name="decision" value="reject">Reject</button></p></form></div>`;
     })
     .join("");
@@ -260,13 +265,13 @@ export function senderPage(u: SessionUser, t: TenantRow, row: SenderRow, a: Send
     row.address,
     `<p><a href="/app/tenants/${h(t.id)}">${h(t.display_name)}</a></p><h1>${h(row.address)} ${statusChip(row.status)}</h1>
 <p class="lede">${a.basic_last_30d} password sends in the last 30 days (${a.basic_total} in the report). Last one: ${h(a.last_basic_day ?? "none")}.</p>${flash(msg)}
-${a.split_recommended ? `<div class="flash">Two devices share this mailbox. Give each its own mailbox or sending identity so one can be fixed and checked without the other.</div>` : ""}
+${sh?.state === "yes" ? `<div class="flash"><b>Several devices share this mailbox.</b> ${h(sh.reason)} ${sh.total === null ? "The total has not been confirmed." : `${sh.known} of ${sh.total} identified, ${sh.done} moved.`} Give each its own mailbox or sending identity so one can be fixed and checked without the others. Password sending must stay on until every device has moved.</div>` : sh?.state === "possible" ? `<div class="flash"><b>This mailbox may be shared.</b> ${h(sh.reason)}</div>` : ""}
 ${a.verification ? `<div class="flash">Follow-up check: ${h(a.verification.detail)}</div>` : ""}
-${a.needs_fact ? `<div class="card"><h3>Needs 1 fact</h3><p>${h(a.needs_fact)}</p><form method="post" action="/app/senders/${h(row.id)}/confirm-links">${csrf(u)}<button class="btn">Create a "Confirm this device" link</button> <span class="mute">Send it to the office manager or copier dealer. No login, three questions, optional photo of the label.</span></form></div>` : ""}
+${a.needs_fact ? `<div class="card"><h3>Needs 1 fact</h3><p>${h(a.needs_fact)}</p><form method="post" action="/app/senders/${h(row.id)}/confirm-links">${csrf(u)}<button class="btn">Create a "Confirm this device" link</button> <span class="mute">Send it to the office manager or copier dealer. No login, four questions, optional photo of the label.</span></form></div>` : ""}
 ${confs}${devices}
-<div class="card"><h3>Already know the answer?</h3><form method="post" action="/app/senders/${h(row.id)}/facts">${csrf(u)}<div class="row"><input name="make" placeholder="Make"><input name="model" placeholder="Model"><input name="firmware" placeholder="Firmware"></div>
-<div class="row" style="margin-top:8px">Fixed IP <select name="static_ip"><option value="">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select> Emails outside the company <select name="external"><option value="">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select> <button class="btn small">Save and recompute</button></div></form></div>
-${ready && row.status !== "in_progress" && row.status !== "verified_clear" ? `<div class="card"><h3>Done the steps?</h3><form method="post" action="/app/senders/${h(row.id)}/applied">${csrf(u)}<input name="note" placeholder="Optional note" size="40" maxlength="500"> <button class="btn">Mark the fix as applied</button></form><p class="mute">The follow-up check starts from this moment.</p></div>` : ""}
+<div class="card"><h3>Already know the answer?</h3>${sh?.state === "yes" ? "<p>Each make and model you save here is added to this mailbox's list. Add identical machines once each.</p>" : ""}<form method="post" action="/app/senders/${h(row.id)}/facts">${csrf(u)}<div class="row"><input name="make" placeholder="Make"><input name="model" placeholder="Model"><input name="firmware" placeholder="Firmware"></div>
+<div class="row" style="margin-top:8px">Fixed IP <select name="static_ip"><option value="">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select> Emails outside the company <select name="external"><option value="">Not sure</option><option value="yes">Yes</option><option value="no">No</option></select> Devices on this mailbox <input type="number" name="device_count" min="1" max="20"> <button class="btn small">Save and recompute</button></div></form></div>
+${ready && (sh?.state !== "yes" || sh.all_done) && row.status !== "in_progress" && row.status !== "verified_clear" ? `<div class="card"><h3>Done the steps?</h3><form method="post" action="/app/senders/${h(row.id)}/applied">${csrf(u)}<input name="note" placeholder="Optional note" size="40" maxlength="500"> <button class="btn">Mark the fix as applied</button></form><p class="mute">The follow-up check starts from this moment.</p></div>` : ""}
 <h2>Timeline</h2><table><tr><th>When</th><th>Who</th><th>What</th></tr>${timeline.map((e) => `<tr><td>${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")}</td><td>${h(e.actor === "agent" || e.actor === "public_form" ? e.actor : "user")}</td><td>${h(e.action)}</td></tr>`).join("")}</table>`,
     u,
   );
@@ -332,6 +337,7 @@ ${question ? `<div class="card"><b>What they most need to know:</b> ${h(question
 <label for="device">What is the device or program? <span class="mute">Make and model if you can see them, for example "Ricoh IM C3000".</span></label><input id="device" name="device_text" maxlength="200" size="40">
 ${yn("static_ip", "Does your office have a fixed (static) internet address? Your internet bill usually says.")}
 ${yn("external", "Does it email people outside your company?")}
+<label for="count">How many copiers, scanners or programs send from the same email address? <span class="mute">Leave blank if you are not sure.</span></label><input id="count" type="number" name="device_count" min="1" max="20">
 ${photo ? `<label for="photo">A photo of the model label or the settings page <span class="mute">(optional, up to 10 MB). We read the model from it and do not keep the photo.</span></label><input id="photo" type="file" name="photo" accept="image/jpeg,image/png,image/webp">` : ""}
 <p><button class="btn">Send</button></p></form>`,
   );

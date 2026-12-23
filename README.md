@@ -19,7 +19,7 @@ npm start         # http://localhost:3000
 Sign in with any email address. With no email provider configured, the sign-in link is shown on the page. Go to Upload and choose `demo-bundle.json`.
 
 ```sh
-npm test          # 58 tests: the 22 agent cases from the spec, plus the web app
+npm test          # 64 tests: the 22 agent cases from the spec, plus the web app
 npm run typecheck
 ```
 

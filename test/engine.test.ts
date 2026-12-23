@@ -13,7 +13,7 @@ const only = (a: TenantAnalysis) => {
 const prior = (address: string, p: Partial<PriorSender>) => new Map([[address, { status: "found", applied_day: null, confirmed: null, rejected: [], ...p } as PriorSender]]);
 
 test("case 1: Canon with a clear model token is High and routed to OAuth with a firmware check", async () => {
-  const s = only(await run([CASES.canon]));
+  const s = only(await run([CASES.canon], { prior: prior(CASES.canon.address, { confirmed: { device_count: 1 } }) }));
   const d = s.devices[0]!;
   assert.equal(d.hypothesis.make, "Canon");
   assert.equal(d.hypothesis.model, "iR-ADV C5535");
@@ -43,7 +43,7 @@ test("case 3: an accepted confirmation makes it High and recomputes the plan", a
 });
 
 test("case 4: a legacy device with an unconfirmed static IP is never given a connector", async () => {
-  const s = only(await run([CASES.konica]));
+  const s = only(await run([CASES.konica], { prior: prior(CASES.konica.address, { confirmed: { device_count: 1 } }) }));
   const p = s.devices[0]!.plan;
   assert.equal(s.devices[0]!.hypothesis.confidence, "high");
   assert.equal(p.route, null);
@@ -143,7 +143,7 @@ test("case 15: no Entra P1 is reported as skipped and the run still completes", 
   b.sign_ins = [];
   const a = await analyse(b, { catalog: TEST_CATALOG, deadlines: DEADLINES });
   assert.match(a.source_notes.join("\n"), /no Entra ID P1 or P2 licence/);
-  assert.equal(a.senders[0]!.devices[0]!.hypothesis.confidence, "high");
+  assert.equal(a.senders[0]!.devices[0]!.hypothesis.make, "Canon");
 });
 
 test("case 16: concealed names in the usage report are flagged with the steps to fix it", async () => {
@@ -289,4 +289,72 @@ test("an app rule that spans other words does not carry them into storage, and d
 test("alert messages never contain the uploaded tenant name", async () => {
   const src = readFileSync(new URL("../packages/engine/src/analyse.ts", import.meta.url), "utf8");
   for (const m of src.matchAll(/message: `[^`]*`/g)) assert.doesNotMatch(m[0], /tenant\.name/);
+});
+
+// ---------- several devices on one mailbox ----------
+
+const A = "203.0.113.14";
+const shared = (address: string, trace: SenderSpec["trace"]): SenderSpec => ({ address, basic: { days: 40, perDay: 10 }, trace });
+const canon = (ip = A) => ({ subject: "Scanned from Canon iR-ADV C5535", ip, to: "x@contoso.com" });
+const TURN_OFF = /Set-CASMailbox[^`]*Disabled \$true/;
+const allSteps = (s: TenantAnalysis["senders"][number]) => s.devices.flatMap((d) => d.plan.steps).join("\n");
+
+test("shared mailbox: scanner@ from the report CSV alone asks how many devices there are", async () => {
+  const s = only(await analyse(csvToBundle("Sender address,Authentication Protocol,Messages sent\nscanner@contoso.com,Basic Auth,900\n", { tenantName: "C", now: NOW, periodDays: 90 }), { catalog: TEST_CATALOG, deadlines: DEADLINES }));
+  assert.equal(s.shared.state, "possible");
+  assert.match(s.needs_fact!, /^How many devices or programs send email as scanner@contoso\.com/);
+});
+
+test("shared mailbox: hidden machines hold confidence at medium instead of settling on the named one", async () => {
+  const cases: [string, SenderSpec][] = [
+    ["identical models behind one IP", shared("scanner@contoso.com", [canon(), canon(), canon()])],
+    ["one names itself, others say Scan", shared("office@contoso.com", [canon(), { subject: "Scan", ip: A }, { subject: "Scan", ip: A }])],
+    ["identical models on three IPs", shared("office@contoso.com", [canon(), canon("203.0.113.15"), canon("203.0.113.16")])],
+  ];
+  for (const [name, spec] of cases) {
+    const s = only(await run([spec]));
+    assert.equal(s.shared.state, "possible", name);
+    assert.equal(s.devices[0]!.hypothesis.make, "Canon", name);
+    assert.equal(s.devices[0]!.hypothesis.confidence, "medium", name);
+    assert.match(s.needs_fact!, /How many devices/, name);
+  }
+  const plain = only(await run([shared("reception-canon@contoso.com", [canon(), canon()])]));
+  assert.equal(plain.shared.state, "no");
+  assert.equal(plain.devices[0]!.hypothesis.confidence, "high");
+});
+
+test("shared mailbox: password sending is turned off only when every device has moved", async () => {
+  const spec = shared("scanner@contoso.com", [{ subject: "Message from KM_C364e", ip: A, to: "x@contoso.com" }]);
+  const konica = (id: string, done_day: string | null = null) => ({ id, make: "Konica Minolta", model: "C364e", done_day });
+  const go = async (confirmed: PriorSender["confirmed"]) => only(await run([spec], { prior: prior(spec.address, { confirmed }) }));
+
+  const unknown = await go(null);
+  assert.doesNotMatch(allSteps(unknown), TURN_OFF, "count not confirmed");
+  assert.match(allSteps(unknown), /Do not turn password sending off/);
+  assert.match(allSteps(await go({ device_count: 1 })), TURN_OFF, "one device: the command is safe");
+
+  const partial = await go({ device_count: 3, devices: [konica("a", "2026-12-20"), konica("b")] });
+  assert.equal(partial.devices.length, 2, "two identical machines stay two devices");
+  assert.deepEqual([partial.shared.total, partial.shared.known, partial.shared.done, partial.shared.all_done], [3, 2, 1, false]);
+  assert.match(partial.needs_fact!, /make and model of the other device/);
+  assert.doesNotMatch(allSteps(partial), TURN_OFF);
+
+  const all = await go({ device_count: 2, devices: [konica("a", "2026-12-20"), konica("b", "2026-12-21")] });
+  assert.equal(all.shared.all_done, true);
+  assert.match(allSteps(all), TURN_OFF);
+
+  const mixed = await go({ device_count: 2, devices: [konica("a", "2026-12-20"), { id: "c", make: "Canon", model: "iR-ADV C5535", done_day: "2026-12-21" }] });
+  assert.equal(mixed.shared.all_done, true);
+  assert.doesNotMatch(allSteps(mixed), TURN_OFF, "OAuth still needs SMTP AUTH on this mailbox");
+  assert.match(allSteps(mixed), /Leave SMTP AUTH on/);
+});
+
+test("shared mailbox: a failed follow-up check blames no single device and unticks them all", async () => {
+  const spec: SenderSpec = shared("scanner@contoso.com", [canon()]);
+  const devices = ["a", "b"].map((id) => ({ id, make: "Canon", model: "iR-ADV C5535", done_day: dayOffset(-8) }));
+  const s = only(await run([spec], { prior: prior(spec.address, { status: "in_progress", applied_day: dayOffset(-8), confirmed: { device_count: 2, devices } }) }));
+  assert.equal(s.verification!.outcome, "still_basic");
+  assert.equal(s.reopened!.shared, true);
+  assert.equal(s.devices.length, 2);
+  assert.equal(s.shared.done, 0);
 });

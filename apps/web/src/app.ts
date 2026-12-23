@@ -54,6 +54,7 @@ import {
   shareByToken,
   submitConfirmation,
   tenantAnalysis,
+  updateDevice,
   UserError,
   type TenantRow,
 } from "./services/runs.ts";
@@ -76,6 +77,8 @@ const MSG: Record<string, string> = {
 };
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const yn = (v: unknown): boolean | undefined => (v === "yes" ? true : v === "no" ? false : undefined);
+const count = (v: unknown): number | undefined => (str(v).trim() ? Number(str(v).trim()) : undefined);
+const validCount = (n: number | undefined) => (n !== undefined && Number.isInteger(n) && n >= 1 && n <= 20 ? n : null);
 const csvCell = (v: unknown) => {
   let s = String(v ?? "");
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // spreadsheet formula injection
@@ -220,7 +223,7 @@ export function createApp() {
       const r = await readLabel(conf.account_id, buf, type);
       if (r?.readable) extracted = { make: r.make?.slice(0, 80) ?? null, model: r.model?.slice(0, 80) ?? null, firmware: r.firmware?.slice(0, 80) ?? null };
     }
-    submitConfirmation(conf, { device_text: str(f.device_text).trim().slice(0, 200), static_ip: yn(f.static_ip) ?? null, external_recipients: yn(f.external) ?? null, extracted });
+    submitConfirmation(conf, { device_text: str(f.device_text).trim().slice(0, 200), static_ip: yn(f.static_ip) ?? null, external_recipients: yn(f.external) ?? null, device_count: validCount(count(f.device_count)), extracted });
     return c.html(V.confirmThanks());
   });
 
@@ -380,10 +383,18 @@ export function createApp() {
     markApplied(u.account, u.id, c.req.param("id"), str((await c.req.parseBody()).note));
     return c.redirect(`/app/senders/${c.req.param("id")}?m=applied`);
   });
-  const factsFrom = (f: Record<string, unknown>): ConfirmedFacts => ({ make: str(f.make) || undefined, model: str(f.model) || undefined, firmware: str(f.firmware) || undefined, static_ip: yn(f.static_ip), external_recipients: yn(f.external) });
+  const factsFrom = (f: Record<string, unknown>): ConfirmedFacts => ({ make: str(f.make) || undefined, model: str(f.model) || undefined, firmware: str(f.firmware) || undefined, static_ip: yn(f.static_ip), external_recipients: yn(f.external), device_count: count(f.device_count) });
   app.post("/app/senders/:id/facts", async (c) => {
     const u = c.get("user");
     await recordFacts(u.account, u.id, c.req.param("id"), factsFrom(await c.req.parseBody()));
+    return c.redirect(`/app/senders/${c.req.param("id")}?m=facts`);
+  });
+  app.post("/app/senders/:id/devices", async (c) => {
+    const u = c.get("user");
+    const f = await c.req.parseBody();
+    const action = str(f.action);
+    if (action !== "done" && action !== "undo" && action !== "remove") throw new UserError("Choose what to do with the device.");
+    await updateDevice(u.account, u.id, c.req.param("id"), str(f.device).slice(0, 200), action);
     return c.redirect(`/app/senders/${c.req.param("id")}?m=facts`);
   });
   app.post("/app/senders/:id/confirm-links", async (c) => {

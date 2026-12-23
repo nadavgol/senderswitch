@@ -128,6 +128,34 @@ export interface ConfirmedFacts {
   kind?: DeviceKind | null;
   static_ip?: boolean | null;
   external_recipients?: boolean | null;
+  /** How many devices or programs send from this mailbox, as answered by a person. */
+  device_count?: number | null;
+  /** The devices recorded one by one when a mailbox is shared. */
+  devices?: RecordedDevice[];
+}
+
+export interface RecordedDevice {
+  id: string;
+  make: string;
+  model: string;
+  firmware?: string | null;
+  kind?: DeviceKind | null;
+  /** Day a technician marked this one device as moved (YYYY-MM-DD). */
+  done_day?: string | null;
+}
+
+/** Whether more than one device sends from the mailbox. */
+export interface SharedMailbox {
+  state: "no" | "possible" | "yes";
+  /** One sentence, free of client details, or "" when the state is "no". */
+  reason: string;
+  /** The total a person confirmed, or null when nobody has. */
+  total: number | null;
+  /** Devices identified so far, and how many of those are marked as moved. */
+  known: number;
+  done: number;
+  /** True when the total is confirmed, every device is identified and every one is marked as moved. */
+  all_done: boolean;
 }
 
 // ---------- hypotheses and plans ----------
@@ -182,6 +210,9 @@ export interface DailyObservation {
 export interface DeviceResult {
   hypothesis: Hypothesis;
   plan: FixPlan;
+  /** Set for a device a person recorded. Null for one found in the evidence. */
+  device_id: string | null;
+  done_day: string | null;
 }
 
 export type VerificationOutcome = "clear" | "still_basic" | "failures" | "quiet" | "pending";
@@ -196,10 +227,11 @@ export interface SenderResult {
   last_basic_day: string | null;
   observations: DailyObservation[];
   evidence: Evidence[];
-  /** Usually one. Two when the evidence shows two devices sharing the mailbox. */
+  /** Usually one. More when several devices share the mailbox. */
   devices: DeviceResult[];
   /** True when the mailbox is shared by more than one device and should be split. */
   split_recommended: boolean;
+  shared: SharedMailbox;
   /** The single most useful missing fact, or null when nothing is missing. */
   needs_fact: string | null;
   /** True when an LLM step was skipped (spend cap, no key) and only rules were used. */
@@ -209,7 +241,7 @@ export interface SenderResult {
   smtp_auth_disabled: boolean | null;
   verification: { outcome: VerificationOutcome; detail: string } | null;
   /** Set when a follow-up check disproved the earlier fix. The caller stores it as a rejected hypothesis. */
-  reopened: { kind: DeviceKind; make: string | null; model: string | null; route: Route | null } | null;
+  reopened: { kind: DeviceKind; make: string | null; model: string | null; route: Route | null; /** The mailbox is shared, so no single device was disproved. */ shared?: true } | null;
 }
 
 export interface ExemptionCandidate {

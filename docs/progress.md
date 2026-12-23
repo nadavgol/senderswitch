@@ -4,7 +4,7 @@ Status on 22 December 2026. Version 0.1.
 
 ## Built and tested
 
-58 automated tests pass (`npm test`), and the upload-to-report flow was run by hand against a local server with the demo bundle.
+64 automated tests pass (`npm test`), and the upload-to-report flow was run by hand against a local server with the demo bundle.
 
 | Area | What works |
 |---|---|
@@ -13,6 +13,7 @@ Status on 22 December 2026. Version 0.1.
 | Output | Per-tenant report, per-sender page with evidence, runbook as Markdown and PDF, plain-language client email, ranked exemption list capped at 50 with a paste block in batches of 10. |
 | People in the loop | "Confirm this device" link with a public form and optional label photo. Nothing from the form counts until a technician accepts it. Technicians can also enter facts directly. |
 | Follow-up | Mark a fix applied; the next upload marks it clear or reopens it with the failed guess excluded. Alerts for new senders, failure bursts, reopened items, detected enforcement and expiring exemptions, by email, at most once a day each. |
+| Shared mailboxes | Asks how many devices send from an address like `scanner@`. Holds confidence at Medium when subjects or IP addresses hint at more than one. Devices are listed and marked as moved one by one, and the step that turns password sending off is held back until all have moved, or dropped if one of them uses OAuth. The data cannot count identical machines, so a person has to. |
 | Account | Sign-in by emailed link. Free plan limits. Stripe Checkout for both paid plans, the customer portal and webhooks. Share links with addresses, names, domains and IP addresses removed. Append-only audit log with CSV export. Account deletion. |
 | Safety | Account isolation on every lookup. CSRF token plus Origin check. Strict Content-Security-Policy with no scripts. Per-run and per-day model spend caps and a kill switch. Subjects and recipients minimised before storage. |
 | Public pages | Landing page, pricing, two error-code pages, an exemption how-to, a "scan to email stopped" page and one page per copier maker generated from the catalog. |

@@ -69,7 +69,15 @@ export interface SenderFacts {
   timing: TimingProfile;
   scriptHint: boolean;
   confirmed: ConfirmedFacts | null;
+  /** Traced messages whose subject names a device model, and those whose subject names nothing. */
+  namedMessages: number;
+  unnamedMessages: number;
+  /** The address describes a job, not one machine ("scanner@", "copier@"). */
+  genericName: boolean;
 }
+
+/** Whole local parts that say what a machine does. A numbered or located name ("copier2") is not generic. */
+const GENERIC_NAME = /^(?:scans?|scanners?|scanning|scan[-_.]?(?:to|2)[-_.]?e?-?mail|copiers?|photocopiers?|mfps?|mfds?|printers?|print|printing)$/i;
 
 function timingProfile(times: number[]): { profile: TimingProfile; detail: string } {
   if (times.length < 4) return { profile: times.length ? "sparse" : "unknown", detail: `${times.length} dated sends` };
@@ -100,12 +108,16 @@ export function buildEvidence(rows: SenderRows, acceptedDomains: string[], prior
   const confirmed = prior?.confirmed ?? null;
   if (confirmed) {
     const bits = [
+      confirmed.device_count ? `${confirmed.device_count} ${confirmed.device_count === 1 ? "device sends" : "devices send"} from this mailbox` : null,
       confirmed.make || confirmed.model ? `device is ${[confirmed.make, confirmed.model].filter(Boolean).join(" ")}` : null,
       confirmed.firmware ? `firmware ${confirmed.firmware}` : null,
       confirmed.static_ip == null ? null : confirmed.static_ip ? "the site's IP address is fixed" : "the site's IP address is not fixed",
       confirmed.external_recipients == null ? null : confirmed.external_recipients ? "it emails people outside the company" : "it only emails people inside the company",
     ].filter(Boolean);
-    add("human_confirmed", `Confirmed by a person: ${bits.join("; ") || "no details given"}.`, { ...confirmed });
+    if (bits.length || !confirmed.devices?.length) add("human_confirmed", `Confirmed by a person: ${bits.join("; ") || "no details given"}.`, { ...confirmed, devices: undefined });
+    for (const d of confirmed.devices ?? []) {
+      add("human_confirmed", `Recorded by a person: ${d.make} ${d.model}${d.firmware ? `, firmware ${d.firmware}` : ""}${d.done_day ? `, moved on ${d.done_day}` : ""}.`, { make: d.make, model: d.model, firmware: d.firmware ?? null, device_id: d.id });
+    }
   }
   for (const r of prior?.rejected ?? []) {
     add("rejected_hypothesis", `Already tried and disproved: ${[r.make, r.model].filter(Boolean).join(" ") || r.kind}${r.route ? ` fixed by ${r.route}` : ""}. The sender kept using a password afterwards.`, { ...r });
@@ -121,6 +133,12 @@ export function buildEvidence(rows: SenderRows, acceptedDomains: string[], prior
     e.count++;
     if (t.from_ip) e.ips.add(t.from_ip);
     if (looksLikeScript(t.subject)) scriptHint = true;
+  }
+  let namedMessages = 0;
+  let unnamedMessages = 0;
+  for (const e of templates.values()) {
+    if (e.tokens.some((t) => t.level === "model")) namedMessages += e.count;
+    else if (!e.tokens.some((t) => t.level === "app")) unnamedMessages += e.count;
   }
   const tokens: SenderFacts["tokens"] = [];
   const seen = new Set<string>();
@@ -210,7 +228,7 @@ export function buildEvidence(rows: SenderRows, acceptedDomains: string[], prior
   const timing = timingProfile(times);
   if (timing.profile !== "unknown") add("timing", `Timing: ${timing.detail}.`, { profile: timing.profile, samples: times.length });
 
-  return { evidence, facts: { tokens, ips, singleIp: ips.length === 1, staticIp, externalRecipients, timing: timing.profile, scriptHint, confirmed } };
+  return { evidence, facts: { tokens, ips, singleIp: ips.length === 1, staticIp, externalRecipients, timing: timing.profile, scriptHint, confirmed, namedMessages, unnamedMessages, genericName: GENERIC_NAME.test(rows.address.split("@")[0] ?? "") } };
 }
 
 export function describeToken(t: DeviceToken): string {

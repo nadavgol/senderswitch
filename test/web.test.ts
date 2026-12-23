@@ -538,3 +538,57 @@ test("a link in an uploaded client name never reaches an alert or an email", asy
   assert.ok(mails.length > 0);
   assert.doesNotMatch(JSON.stringify(mails), /evil\.example/);
 });
+
+test("a shared mailbox: count, list and mark each device before the mailbox can be marked fixed", async () => {
+  const who = signIn("a@msp.example");
+  const other = signIn("b@msp.example");
+  await upload(who, [CASES.canon]);
+  const s = () => sender(who.accountId, "scanner@contoso.com");
+  const id = s().id;
+  const a = () => JSON.parse(s().analysis_json);
+  const page = async () => (await get(who, `/app/senders/${id}`)).text();
+  assert.match(await page(), /This mailbox may be shared/);
+  assert.equal((await post(who, `/app/senders/${id}/facts`, { device_count: "2.5" })).status, 400);
+  assert.equal((await post(who, `/app/senders/${id}/facts`, { device_count: "3" })).status, 302);
+  assert.match(await page(), /1 of 3 identified, 0 moved/);
+  assert.equal((await post(who, `/app/senders/${id}/applied`)).status, 400, "refused while devices are outstanding");
+  assert.equal((await post(who, `/app/senders/${id}/facts`, { make: "Canon" })).status, 400, "a listed device needs a model too");
+
+  // The one found in the evidence is recorded when it is marked. The other two are typed in.
+  assert.equal((await post(who, `/app/senders/${id}/devices`, { device: "Canon|iR-ADV C5535", action: "done" })).status, 302);
+  for (let i = 0; i < 2; i++) await post(who, `/app/senders/${id}/facts`, { make: "Canon", model: "iR-ADV C5535" });
+  assert.equal(a().devices.length, 3);
+  assert.deepEqual([a().shared.known, a().shared.done], [3, 1]);
+  assert.equal((await post(who, `/app/senders/${id}/facts`, { device_count: "2" })).status, 400, "fewer than are listed");
+  const open = a().devices.filter((d: any) => !d.done_day).map((d: any) => d.device_id);
+  assert.equal((await post(other, `/app/senders/${id}/devices`, { device: open[0], action: "done" })).status, 400, "another account cannot");
+  await post(who, `/app/senders/${id}/devices`, { device: open[0], action: "done" });
+  assert.equal((await post(who, `/app/senders/${id}/applied`)).status, 400, "one left");
+  await post(who, `/app/senders/${id}/devices`, { device: open[1], action: "done" });
+  assert.equal(a().shared.all_done, true);
+  assert.equal((await post(who, `/app/senders/${id}/applied`)).status, 302);
+  assert.equal(s().status, "in_progress");
+  assert.ok(actions(who.accountId).includes("device.moved"));
+
+  // A password send after that reopens the mailbox and unticks every device, and stays that way.
+  clock.advance(16 * DAY);
+  run("UPDATE accounts SET plan = 'cutover', tenant_limit = 11 WHERE id = ?", who.accountId);
+  await upload(who, [{ ...CASES.canon, basic: { days: 5, perDay: 6 } }]);
+  assert.notEqual(s().status, "in_progress");
+  assert.equal(a().shared.done, 0);
+  assert.equal(JSON.parse(s().confirmed_json).devices.filter((d: any) => d.done_day).length, 0);
+  assert.equal(JSON.parse(s().rejected_json).length, 0);
+});
+
+test("the office can say how many devices there are, and it counts once accepted", async () => {
+  const who = signIn("a@msp.example");
+  await upload(who, [CASES.canon]);
+  const id = sender(who.accountId, "scanner@contoso.com").id;
+  const token = /\/confirm\/([\w-]+)/.exec(await (await post(who, `/app/senders/${id}/confirm-links`)).text())![1]!;
+  assert.match(await (await get(null, `/confirm/${token}`)).text(), /How many devices or programs send email as scanner@contoso\.com/);
+  await post(null, `/confirm/${token}`, { device_text: "three Canons", device_count: "3" });
+  assert.equal(JSON.parse(sender(who.accountId, "scanner@contoso.com").analysis_json).shared.total, null, "not until accepted");
+  const conf = one<{ id: string }>("SELECT id FROM confirmations WHERE sender_id = ?", id)!;
+  await post(who, `/app/confirmations/${conf.id}`, { decision: "accept", device_count: "3" });
+  assert.equal(JSON.parse(sender(who.accountId, "scanner@contoso.com").analysis_json).shared.total, 3);
+});

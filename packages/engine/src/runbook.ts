@@ -6,7 +6,7 @@
 import { isIP } from "node:net";
 import type { SenderFacts } from "./evidence.ts";
 import type { Activity, Decision } from "./fix.ts";
-import type { CatalogEntry, Deadlines, ExemptionCandidate, FixPlan, Hypothesis, Route, TenantAnalysis } from "./types.ts";
+import type { CatalogEntry, Deadlines, ExemptionCandidate, FixPlan, Hypothesis, Route, SharedMailbox, TenantAnalysis } from "./types.ts";
 
 export const MS = {
   smtpHost: "smtp.office365.com",
@@ -34,6 +34,9 @@ export interface PlanContext {
   acceptedDomains: string[];
   deadlines: Deadlines;
   activity: Activity;
+  shared: SharedMailbox;
+  /** True when any device on this mailbox will send with OAuth, which still needs SMTP AUTH switched on. */
+  oauthToo: boolean;
 }
 
 /** The tenant's MX endpoint as Microsoft usually names it. The runbook tells the technician to confirm it. */
@@ -48,7 +51,18 @@ export const psQuote = (v: string) => `'${v.replace(/['\u2018\u2019]/g, "''")}'`
 /** Text that is safe inside a Markdown code span: no backticks and no line breaks. */
 const code = (v: string) => v.replace(/[`\r\n]+/g, " ");
 
-const disableStep = (address: string) => `When mail is flowing on the new route, turn password sending off for this mailbox so nothing can fall back to it: \`Set-CASMailbox -Identity ${code(psQuote(address))} -SmtpClientAuthenticationDisabled $true\`.`;
+/**
+ * The step that turns SMTP AUTH off for the mailbox. It cuts off everything that signs in to it, so it
+ * is held back while other devices are, or may be, still using the address.
+ */
+function disableStep(ctx: PlanContext): string {
+  const { address, shared, oauthToo } = ctx;
+  if (shared.state !== "no" && oauthToo) return `Leave SMTP AUTH on for ${address}. Another device on this mailbox sends with OAuth, which still needs it. Turning it off would stop that device.`;
+  if (shared.state === "yes" && !shared.all_done) return `Do not turn password sending off for ${address} yet. It would cut off every other device that uses the address. SenderSwitch shows the command here once ${shared.total === null ? "you have confirmed how many devices there are and marked each one" : `all ${shared.total} devices are marked`} as moved.`;
+  if (shared.state === "possible") return `Do not turn password sending off for ${address} until you know nothing else uses it. ${shared.reason} Answer "How many devices send from this address?" in SenderSwitch and the command appears here.`;
+  return turnOff(address);
+}
+const turnOff = (address: string) => `When mail is flowing on the new route, turn password sending off for this mailbox so nothing can fall back to it: \`Set-CASMailbox -Identity ${code(psQuote(address))} -SmtpClientAuthenticationDisabled $true\`.`;
 const markStep = "Mark the fix as applied in SenderSwitch. It then checks each new report and reopens the item if this mailbox sends with a password again.";
 const testStep = (external: boolean | null) => `Send a test${external === false ? " to a member of staff" : " to one member of staff and one outside address"} and confirm it arrives.`;
 
@@ -76,7 +90,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
         `On ${name}, set the mail server to the tenant's MX endpoint, port ${MS.relayPort}, TLS on, no user name or password. The endpoint is usually ${mxGuess(ctx.acceptedDomains, ctx.address)}. Confirm it under Settings > Domains in the Microsoft 365 admin center.`,
         `Keep the From address as ${ctx.address} or another address in one of the tenant's own domains.`,
         testStep(true),
-        disableStep(ctx.address),
+        disableStep(ctx),
         markStep,
       ];
     case "hve":
@@ -86,7 +100,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
         `On ${name}, set the mail server to ${MS.hveHost} (older guides say ${MS.hveHostLegacy}, which Microsoft plans to retire), port ${MS.hvePort}, TLS on, and sign in with the HVE account's user name and password. Microsoft has said HVE keeps accepting passwords until September 2028. If the tenant has Security Defaults on, HVE only accepts OAuth, so use a relay instead.`,
         "High Volume Email only delivers to recipients inside the organisation, at most 50 recipients and 10 MB per message. The HVE account has no mailbox, so set a Reply-To address if people reply to these emails. If this sender ever needs to reach an outside address, use a relay instead.",
         testStep(false),
-        disableStep(ctx.address),
+        disableStep(ctx),
         markStep,
       ];
     case "third_party_relay":
@@ -95,7 +109,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
         "Create the relay account, verify the sending domain with the SPF and DKIM records the provider gives you, and create a credential for this one device or app.",
         `On ${name}, replace the Microsoft 365 server settings with the relay's host, port and credential. Keep the From address as ${ctx.address}.`,
         testStep(true),
-        disableStep(ctx.address),
+        disableStep(ctx),
         markStep,
       ];
     case "graph":
@@ -104,7 +118,7 @@ function steps(route: Route, h: Hypothesis, entry: CatalogEntry | null, ctx: Pla
         `Give the app permission to send as this one mailbox only, with RBAC for Applications in Exchange Online: create a management scope that matches ${ctx.address}, then \`New-ManagementRoleAssignment -App <app id> -Role "Application Mail.Send" -CustomResourceScope <scope>\`. Check it with \`Test-ServicePrincipalAuthorization\`.`,
         `Change the script to request a token with client credentials (a certificate is safer than a secret) and call \`POST https://graph.microsoft.com/v1.0/users/${encodeURIComponent(ctx.address)}/sendMail\`.`,
         testStep(ctx.facts.externalRecipients),
-        disableStep(ctx.address),
+        disableStep(ctx),
         markStep,
       ];
     case "decommission":
@@ -249,9 +263,11 @@ export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: {
   out.push(`- Password-based senders: ${a.senders.length}`, `- Already on OAuth: ${a.already_oauth}`, `- Senders that need one more fact: ${need}`, `- Enforcement in this tenant: ${a.enforcement.replace("_", " ")}`, "");
   if (a.source_notes.length) out.push("## Data that was missing", "", ...a.source_notes.map((n) => `- ${opts.redact ? n.replace(/\s*\([\s\S]*\)/, "") : n}`), "");
   for (const s of a.senders) {
+    const total = s.shared?.total ?? null;
     out.push(`## ${mask(s.address)}`, "");
     out.push(`${s.basic_last_30d} password sends in the last 30 days (${s.basic_total} in the report). Last one: ${s.last_basic_day ?? "none"}.`, "");
-    if (s.split_recommended) out.push("**Two devices share this mailbox.** Give each its own mailbox or sending identity so one can be fixed and checked without the other.", "");
+    if (s.shared?.state === "yes") out.push(`**Several devices share this mailbox.** ${s.shared.reason} ${total === null ? "The total has not been confirmed." : `${s.shared.known} of ${total} identified, ${s.shared.done} moved.`} Give each its own mailbox or sending identity so one can be fixed and checked without the others.`, "");
+    else if (s.shared?.state === "possible") out.push(`**This mailbox may be shared.** ${s.shared.reason} Count the devices on site before treating it as fixed.`, "");
     for (const d of s.devices) {
       const h = d.hypothesis;
       // Questions may be written by the model or name the site, so a shared copy uses fixed wording.
@@ -260,7 +276,7 @@ export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: {
       const ask = (q: string) => (own.includes(q) ? fixed : q);
       const step = (st: string) => (st.startsWith("Find out: ") ? `Find out: ${ask(st.slice(10))}` : st);
       const title = [h.make, h.model].filter(Boolean).join(" ") || (h.kind === "script" ? "Script or scheduled job" : h.kind === "mfp" ? "Copier or scanner (make and model unknown)" : "Unknown sender");
-      out.push(`### ${title}`, "");
+      out.push(`### ${title}${d.done_day ? ` (moved on ${d.done_day})` : ""}`, "");
       out.push(`- Confidence: **${h.confidence}**. ${h.confidence_reason}`);
       out.push(`- Fix: **${d.plan.route ? ROUTE_LABEL[d.plan.route] : "Needs 1 fact"}**. ${d.plan.rationale}`);
       if (d.plan.blocked_on.length) out.push(`- Blocked on: ${d.plan.blocked_on.map(ask).join(" ")}`);

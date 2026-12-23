@@ -1,7 +1,7 @@
 /** The per-tenant pipeline: normalise, extract evidence, match, score, look up the catalog, decide, verify, rank exemptions. */
 import { buildEvidence, norm, observations, type SenderRows } from "./evidence.ts";
 import { decide, type Activity } from "./fix.ts";
-import { ruleHypotheses, scoreHypothesis } from "./match.ts";
+import { ruleHypotheses, scoreHypothesis, sharing, sharingQuestion } from "./match.ts";
 import { ROUTE_LABEL, writePlan } from "./runbook.ts";
 import type {
   Bundle,
@@ -196,8 +196,11 @@ export async function analyse(bundle: Bundle, opts: AnalyseOptions): Promise<Ten
         }
       }
 
-      const chosen = multi ? distinct : scored.slice(0, 1);
-      const devices: DeviceResult[] = chosen.map((h, i) => {
+      const recorded = known?.confirmed?.devices ?? [];
+      const recordedFor = (h: Hypothesis) => recorded.find((d) => evidence.some((e) => e.value.device_id === d.id && h.cited_evidence_ids.includes(e.id))) ?? null;
+      const chosen = (multi || recorded.length > 1 ? distinct : scored.slice(0, 1)).map((h) => ({ h, device: recordedFor(h) }));
+      const shared = sharing(facts, chosen.map((x) => ({ hypothesis: x.h, done_day: x.device?.done_day ?? null })), multi);
+      const decided = chosen.map(({ h, device }) => {
         const entry = h.catalog_id ? (catalog.get(h.catalog_id) ?? null) : null;
         if (entry && !evidence.some((e) => e.kind === "catalog" && e.value.id === entry.id)) {
           evidence.push({
@@ -207,26 +210,43 @@ export async function analyse(bundle: Bundle, opts: AnalyseOptions): Promise<Ten
             value: { id: entry.id, oauth_status: entry.oauth_status, min_version: entry.min_version, source_urls: entry.source_urls, verified_at: entry.verified_at },
           });
         }
-        const decision = decide(h, facts, entry, activity);
-        return { hypothesis: { ...h, rank: i + 1 }, plan: writePlan(h, decision, entry, { address: r.address, facts, tenantName: bundle.tenant.name, acceptedDomains: accepted, deadlines: opts.deadlines, activity }) };
+        return { h, device, entry, decision: decide(h, facts, entry, activity) };
       });
-      return { evidence, devices, multi, awaiting, needsReview };
+      const oauthToo = decided.some((d) => d.decision.route === "oauth");
+      const devices: DeviceResult[] = decided.map(({ h, device, entry, decision }, i) => {
+        // One device cannot be called certain while others may be hiding behind the same address.
+        const capped: Hypothesis = shared.state === "possible" && h.confidence === "high" ? { ...h, confidence: "medium", confidence_reason: `${h.confidence_reason} Held at medium: ${shared.reason}` } : h;
+        return {
+          hypothesis: { ...capped, rank: i + 1 },
+          plan: writePlan(capped, decision, entry, { address: r.address, facts, tenantName: bundle.tenant.name, acceptedDomains: accepted, deadlines: opts.deadlines, activity, shared, oauthToo }),
+          device_id: device?.id ?? null,
+          done_day: device?.done_day ?? null,
+        };
+      });
+      return { evidence, devices, shared, awaiting, needsReview };
     };
 
     // A fix that did not take: record what was tried as disproved, then look again without it.
     let reopened: SenderResult["reopened"] = null;
     let known = prior;
     if (verification?.outcome === "still_basic" && prior) {
-      const tried = (await build(prior, false)).devices[0];
-      if (tried) {
+      const before = await build(prior, false);
+      const tried = before.devices[0];
+      if (tried && before.shared.state === "yes") {
+        // Something on the list still uses the password, but the data cannot say which device.
+        // Nothing is disproved: every device goes back to "not moved" to be checked again.
+        reopened = { kind: tried.hypothesis.kind, make: null, model: null, route: null, shared: true };
+        known = { ...prior, confirmed: prior.confirmed ? { ...prior.confirmed, devices: prior.confirmed.devices?.map((d) => ({ ...d, done_day: null })) } : null };
+      } else if (tried) {
         reopened = { kind: tried.hypothesis.kind, make: tried.hypothesis.make, model: tried.hypothesis.model, route: tried.plan.route };
         known = { ...prior, rejected: [...prior.rejected, reopened] };
       }
     }
-    const { evidence, devices, multi, awaiting, needsReview } = await build(known, true);
+    const { evidence, devices, shared, awaiting, needsReview } = await build(known, true);
 
     const first = devices[0];
-    const needsFact = first ? (first.plan.blocked_on[0] ?? (first.hypothesis.confidence !== "high" ? (first.hypothesis.missing_facts[0] ?? null) : null)) : "What sends email from this mailbox?";
+    const ask = first?.plan.route === "decommission" ? null : sharingQuestion(shared, r.address);
+    const needsFact = ask ?? (first ? (first.plan.blocked_on[0] ?? (first.hypothesis.confidence !== "high" ? (first.hypothesis.missing_facts[0] ?? null) : null)) : "What sends email from this mailbox?");
     const burst = obs.filter((o) => o.failures > 0 && daysBetween(o.day, today) <= 2);
     if (burst.length) {
       alerts.push({ kind: "failure_burst", severity: "urgent", address: r.address, message: `${r.address} is being refused (${[...new Set(burst.flatMap((o) => o.fail_codes))].join(", ")}). Mail from it is not being delivered.` });
@@ -245,7 +265,8 @@ export async function analyse(bundle: Bundle, opts: AnalyseOptions): Promise<Ten
       observations: obs,
       evidence,
       devices,
-      split_recommended: multi,
+      split_recommended: shared.state === "yes",
+      shared,
       needs_fact: needsFact,
       awaiting_analysis: awaiting,
       needs_review: needsReview,
@@ -284,9 +305,11 @@ export function rankExemptions(senders: SenderResult[], deadlines: Deadlines, pr
   for (const s of senders) {
     const status = prior?.get(s.address)?.status;
     if (status === "verified_clear" || status === "done") continue;
-    const d = s.devices[0];
+    // A shared mailbox is as hard to move as its hardest device.
+    const effort = (x: DeviceResult) => (x.plan.route ? (difficulty[x.plan.route] ?? 2) : 4);
+    const d = [...s.devices].sort((a, b) => effort(b) - effort(a))[0];
     if (!d || d.plan.route === "decommission" || s.basic_last_30d === 0) continue;
-    const hard = d.plan.route ? (difficulty[d.plan.route] ?? 2) : 4;
+    const hard = effort(d);
     const external = d.plan.gates.external_recipients === true;
     const volume = Math.min(3, Math.log10(1 + s.basic_last_30d));
     const sure = d.hypothesis.confidence === "high" ? 0.5 : d.hypothesis.confidence === "medium" ? 0.25 : 0;

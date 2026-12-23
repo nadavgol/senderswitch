@@ -5,7 +5,7 @@
  */
 import type { SenderFacts } from "./evidence.ts";
 import { catalogIdFor } from "./tokens.ts";
-import type { Band, DeviceKind, Evidence, Hypothesis, PriorSender, ProposedHypothesis } from "./types.ts";
+import type { Band, DeviceKind, Evidence, Hypothesis, PriorSender, ProposedHypothesis, SharedMailbox } from "./types.ts";
 
 const same = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 const within = (claim: string, support: string) => {
@@ -35,7 +35,14 @@ export function ruleHypotheses(facts: SenderFacts, evidence: Evidence[], prior: 
   };
   const site = facts.ips.length === 1 ? ` at the site using ${facts.ips[0]}` : "";
 
-  const confirmedId = evidence.find((e) => e.kind === "human_confirmed")?.id;
+  // Devices a person recorded one by one. Two identical machines are two entries.
+  const recorded = (facts.confirmed?.devices ?? []).flatMap((d): ProposedHypothesis[] => {
+    const id = evidence.find((e) => e.kind === "human_confirmed" && e.value.device_id === d.id)?.id;
+    return id ? [{ kind: d.kind ?? "mfp", make: d.make, model_family: null, model: d.model, role: ROLE[d.kind ?? "mfp"], cited_evidence_ids: [id], missing_facts: [] }] : [];
+  });
+  out.push(...recorded);
+
+  const confirmedId = evidence.find((e) => e.kind === "human_confirmed" && !e.value.device_id)?.id;
   const c = facts.confirmed;
   if (c && (c.make || c.model) && confirmedId) {
     out.push({
@@ -110,7 +117,7 @@ export function ruleHypotheses(facts: SenderFacts, evidence: Evidence[], prior: 
 
   // Drop anything a follow-up check already disproved. If that leaves nothing, say what that implies.
   const rejected = prior?.rejected ?? [];
-  const live = out.filter((h) => !rejected.some((r) => r.kind === h.kind && same(r.make ?? "-", h.make ?? "-") && same(r.model ?? "-", h.model ?? "-")));
+  const live = out.filter((h) => recorded.includes(h) || !rejected.some((r) => r.kind === h.kind && same(r.make ?? "-", h.make ?? "-") && same(r.model ?? "-", h.model ?? "-")));
   if (rejected.length && !live.length) {
     const rejId = evidence.find((e) => e.kind === "rejected_hypothesis")?.id;
     live.push({
@@ -123,7 +130,35 @@ export function ruleHypotheses(facts: SenderFacts, evidence: Evidence[], prior: 
       missing_facts: ["Is anything else set up with this mailbox's password, such as a second copier, an old PC or a program?"],
     });
   }
-  return live.slice(0, 3);
+  return live.slice(0, Math.max(3, recorded.length + 3));
+}
+
+/** Decides from the evidence and a person's answers whether several devices send from one mailbox. */
+export function sharing(facts: SenderFacts, devices: { hypothesis: Hypothesis; done_day: string | null }[], namedApart: boolean): SharedMailbox {
+  const count = facts.confirmed?.device_count ?? null;
+  const known = devices.filter((d) => d.hypothesis.make || d.hypothesis.model).length;
+  const done = devices.filter((d) => d.done_day).length;
+  const recorded = facts.confirmed?.devices?.length ?? 0;
+  const total = count === null ? null : Math.max(count, known);
+  const out = (state: SharedMailbox["state"], reason: string): SharedMailbox => ({ state, reason, total, known, done, all_done: total !== null && known >= total && done >= total });
+  if ((count ?? 0) > 1) return out("yes", `A person confirmed that ${total} devices send from this mailbox.`);
+  if (recorded > 1) return out("yes", `A person recorded ${recorded} devices on this mailbox.`);
+  if (namedApart) return out("yes", `The evidence names ${known} different devices on this mailbox.`);
+  if (count === 1) return out("no", "");
+  const kind = devices[0]?.hypothesis.kind;
+  if (kind !== "mfp" && kind !== "scanner") return out("no", "");
+  if (facts.namedMessages && facts.unnamedMessages) return out("possible", "Some subject lines name a device and others do not, so a second device may be using this mailbox.");
+  if (facts.ips.length > 1) return out("possible", "Sends come from more than one IP address, so more than one device or site may be using this mailbox.");
+  if (facts.genericName) return out("possible", "The address describes a job, not one machine, so several devices may be using it. Identical models look the same in this data.");
+  return out("no", "");
+}
+
+/** The question that settles a shared mailbox, or null when nothing is left to ask. */
+export function sharingQuestion(s: SharedMailbox, address: string): string | null {
+  if (s.state === "no") return null;
+  if (s.total === null) return `How many devices or programs send email as ${address}? Count every copier, scanner and program set up with that address.`;
+  const left = s.total - s.known;
+  return left > 0 ? `What ${left === 1 ? "is the make and model of the other device that sends" : `are the makes and models of the other ${left} devices that send`} as ${address}?` : null;
 }
 
 /**
