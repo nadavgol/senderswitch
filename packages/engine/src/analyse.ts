@@ -258,7 +258,7 @@ export async function analyse(bundle: Bundle, opts: AnalyseOptions): Promise<Ten
   let enforcement: TenantAnalysis["enforcement"] = "unknown";
   if (sawRefusal) enforcement = "enforced";
   else if (bundle.sources.smtp_auth_report?.status === "ok" || bundle.sources.sign_ins?.status === "ok") enforcement = "not_yet";
-  if (enforcement === "enforced") alerts.unshift({ kind: "enforcement_detected", severity: "urgent", address: null, message: `Microsoft is now refusing password-based SMTP sign-ins in ${bundle.tenant.name}.` });
+  if (enforcement === "enforced") alerts.unshift({ kind: "enforcement_detected", severity: "urgent", address: null, message: `Microsoft is now refusing password-based SMTP sign-ins in this tenant.` });
 
   return {
     tenant: { id: bundle.tenant.id ?? null, name: bundle.tenant.name, accepted_domains: accepted },

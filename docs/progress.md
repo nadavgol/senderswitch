@@ -4,7 +4,7 @@ Status on 22 December 2026. Version 0.1.
 
 ## Built and tested
 
-54 automated tests pass (`npm test`), and the upload-to-report flow was run by hand against a local server with the demo bundle.
+58 automated tests pass (`npm test`), and the upload-to-report flow was run by hand against a local server with the demo bundle.
 
 | Area | What works |
 |---|---|

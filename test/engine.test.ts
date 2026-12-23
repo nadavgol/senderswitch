@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { analyse, CATALOG, cleanIp, csvToBundle, exemptionBlock, extractTokens, parseBundle, psQuote, runbookMarkdown, subjectTemplate, TOKEN_CATALOG_IDS, validAddress, type Matcher, type PriorSender, type TenantAnalysis } from "../packages/engine/src/index.ts";
 import { CASES, dayOffset, DEADLINES, makeBundle, NOW, TEST_CATALOG, type SenderSpec } from "./fixtures.ts";
@@ -259,4 +260,33 @@ test("addresses and IPs that could carry a command are dropped, and the rest are
   assert.equal(cleanIp("2001:DB8::5"), "2001:db8::5");
   assert.equal(psQuote("o'brien@contoso.com"), "'o''brien@contoso.com'");
   assert.match(runbookMarkdown(await run([CASES.canon]), DEADLINES), /-Identity 'scanner@contoso\.com'/);
+});
+
+test("redaction survives a tenant name inside its own domain, and hides free text", async () => {
+  const a = await run([CASES.canon, CASES.frontdesk]);
+  a.tenant.name = "Contoso";
+  a.source_notes.push("Sign-in logs were skipped (failed for Jane Doe (admin) at Contoso HQ). Use message trace.");
+  const s = a.senders.find((x) => x.address.startsWith("frontdesk"))!;
+  s.display_name = "Smith Legal Reception";
+  const d = s.devices[0]!;
+  const q = "Is this the copier next to Margaret at Fabrikam?";
+  d.hypothesis.missing_facts = [q];
+  d.plan.blocked_on = [q];
+  d.plan.steps = [`Find out: ${q}`, "Ask Smith Legal Reception or jane@contoso.com."];
+  const md = runbookMarkdown(a, DEADLINES, { redact: true });
+  assert.doesNotMatch(md, /contoso|fabrikam|margaret|jane|smith|client tenant[.-]/i);
+  assert.match(md, /Use message trace/);
+  assert.match(runbookMarkdown(a, DEADLINES), /Margaret/, "the technician's own copy is unchanged");
+});
+
+test("an app rule that spans other words does not carry them into storage, and detection still works", () => {
+  const t = subjectTemplate("APC Jane Doe UPS");
+  assert.equal(t, "APC _ UPS");
+  assert.equal(extractTokens(t)[0]!.catalogId, "apc-nmc");
+  for (const x of ["Sage 50 invoice", "sage200 report", "WP Mail alert", "SQL Server job"]) assert.equal(extractTokens(subjectTemplate(x))[0]?.catalogId, extractTokens(x)[0]!.catalogId, x);
+});
+
+test("alert messages never contain the uploaded tenant name", async () => {
+  const src = readFileSync(new URL("../packages/engine/src/analyse.ts", import.meta.url), "utf8");
+  for (const m of src.matchAll(/message: `[^`]*`/g)) assert.doesNotMatch(m[0], /tenant\.name/);
 });

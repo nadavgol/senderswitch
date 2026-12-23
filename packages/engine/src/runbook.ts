@@ -173,7 +173,7 @@ export function exemptionBlock(items: { address: string; owner?: string | null; 
   ].join("\n");
 }
 
-const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 /**
  * Removes what identifies the client from a finished document: every mailbox address, the tenant's name
@@ -181,25 +181,39 @@ const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * It runs over the whole text, so a new field added to the report cannot bypass it.
  */
 function redactText(text: string, a: TenantAnalysis, alias: Map<string, string>): string {
-  const swap = (t: string, find: string, to: string) => (find ? t.replace(new RegExp(escapeRe(find), "gi"), to) : t);
-  let t = text;
-  const addresses = [...new Set([...a.senders.map((s) => s.address), ...a.exemptions.map((e) => e.address)])].sort((x, y) => y.length - x.length);
-  for (const addr of addresses) {
-    t = swap(t, addr, alias.get(addr) ?? "a mailbox");
-    t = swap(t, encodeURIComponent(addr), "<mailbox>");
+  const swaps = new Map<string, string>();
+  const add = (find: string, to: string) => {
+    const key = find.trim().toLowerCase();
+    if (key.length >= 2 && !swaps.has(key)) swaps.set(key, to);
+  };
+  const addresses = [...new Set([...a.senders.map((s) => s.address), ...a.exemptions.map((e) => e.address)])];
+  for (const x of addresses) {
+    add(x, alias.get(x) ?? "a mailbox");
+    add(encodeURIComponent(x), "<mailbox>");
   }
-  if (a.tenant.name.trim().length >= 2) t = swap(t, a.tenant.name.trim(), "client tenant");
-  const domains = [...new Set([...a.tenant.accepted_domains, ...addresses.map((x) => x.split("@")[1] ?? "")])].filter(Boolean).sort((x, y) => y.length - x.length);
-  for (const d of domains) {
-    t = swap(t, d.replace(/\./g, "-"), "<your-domain>");
-    t = swap(t, d, "<domain>");
+  const domains = [...a.tenant.accepted_domains, ...addresses.map((x) => x.split("@")[1] ?? "")];
+  // Recipient domains and any other domain the evidence recorded.
+  for (const s of a.senders) for (const e of s.evidence) if (Array.isArray(e.value.external_domains)) for (const m of JSON.stringify(e.value.external_domains).matchAll(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi)) domains.push(m[0]);
+  for (const d of domains.filter(Boolean)) {
+    add(d, "<domain>");
+    add(d.replace(/\./g, "-"), "<your-domain>");
   }
-  // Any address that is left belongs to someone the report did not list. Mask it too.
-  t = t.replace(/[^\s<>@"'`(),;:]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi, "<address>");
+  // One pass over the original text, longest first, so no replacement can break up another match.
+  const longest = (xs: string[]) => xs.sort((x, y) => y.length - x.length).map(escapeRe).join("|");
+  const exact = longest([...swaps.keys()]);
+  const names = new Map<string, string>([[a.tenant.name.trim().toLowerCase(), "client tenant"]]);
+  for (const s of a.senders) {
+    const n = s.display_name?.trim().toLowerCase() ?? "";
+    // One-word names ("Scanner") are ordinary words in the report and identify nobody.
+    if (/\s/.test(n) && !names.has(n)) names.set(n, "<mailbox name>");
+  }
+  const whole = longest([...names.keys()].filter((n) => n.length >= 2));
+  const parts = [exact, "[^\\s<>@\"'`(),;:]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+", whole && `(?<![\\p{L}\\p{N}])(?:${whole})(?![\\p{L}\\p{N}])`].filter(Boolean);
+  let t = text.replace(new RegExp(parts.join("|"), "giu"), (m) => swaps.get(m.toLowerCase()) ?? names.get(m.toLowerCase()) ?? "<address>");
   for (const local of [...new Set(addresses.map((x) => x.split("@")[0] ?? ""))].sort((x, y) => y.length - x.length)) {
     if (local.length >= 2) t = t.replace(new RegExp(`(hve-|["\u201c])${escapeRe(local)}(?!\\w|[.-]\\w)`, "gi"), "$1<mailbox>");
   }
-  for (const ip of findIps(t)) t = swap(t, ip, "<IP address>");
+  for (const ip of findIps(t)) t = t.replace(new RegExp(escapeRe(ip), "gi"), "<IP address>");
   return t;
 }
 
@@ -233,19 +247,24 @@ export function runbookMarkdown(a: TenantAnalysis, deadlines: Deadlines, opts: {
   out.push(`Data collected ${a.generated_at.slice(0, 10)}. Microsoft starts refusing password-based SMTP sending around ${deadlines.enforcement_start}. Exemptions cover at most ${deadlines.exemption_cap} mailboxes and end on ${deadlines.exemption_end}.`, "");
   const need = a.senders.filter((s) => s.needs_fact).length;
   out.push(`- Password-based senders: ${a.senders.length}`, `- Already on OAuth: ${a.already_oauth}`, `- Senders that need one more fact: ${need}`, `- Enforcement in this tenant: ${a.enforcement.replace("_", " ")}`, "");
-  if (a.source_notes.length) out.push("## Data that was missing", "", ...a.source_notes.map((n) => `- ${n}`), "");
+  if (a.source_notes.length) out.push("## Data that was missing", "", ...a.source_notes.map((n) => `- ${opts.redact ? n.replace(/\s*\([\s\S]*\)/, "") : n}`), "");
   for (const s of a.senders) {
     out.push(`## ${mask(s.address)}`, "");
     out.push(`${s.basic_last_30d} password sends in the last 30 days (${s.basic_total} in the report). Last one: ${s.last_basic_day ?? "none"}.`, "");
     if (s.split_recommended) out.push("**Two devices share this mailbox.** Give each its own mailbox or sending identity so one can be fixed and checked without the other.", "");
     for (const d of s.devices) {
       const h = d.hypothesis;
+      // Questions may be written by the model or name the site, so a shared copy uses fixed wording.
+      const own = opts.redact ? h.missing_facts : [];
+      const fixed = "What is the make, model and firmware version of the device or program that sends from this mailbox?";
+      const ask = (q: string) => (own.includes(q) ? fixed : q);
+      const step = (st: string) => (st.startsWith("Find out: ") ? `Find out: ${ask(st.slice(10))}` : st);
       const title = [h.make, h.model].filter(Boolean).join(" ") || (h.kind === "script" ? "Script or scheduled job" : h.kind === "mfp" ? "Copier or scanner (make and model unknown)" : "Unknown sender");
       out.push(`### ${title}`, "");
       out.push(`- Confidence: **${h.confidence}**. ${h.confidence_reason}`);
       out.push(`- Fix: **${d.plan.route ? ROUTE_LABEL[d.plan.route] : "Needs 1 fact"}**. ${d.plan.rationale}`);
-      if (d.plan.blocked_on.length) out.push(`- Blocked on: ${d.plan.blocked_on.join(" ")}`);
-      out.push("", ...d.plan.steps.map((st, i) => `${i + 1}. ${st}`), "");
+      if (d.plan.blocked_on.length) out.push(`- Blocked on: ${d.plan.blocked_on.map(ask).join(" ")}`);
+      out.push("", ...d.plan.steps.map((st, i) => `${i + 1}. ${step(st)}`), "");
       const cited = s.evidence.filter((e) => h.cited_evidence_ids.includes(e.id) || (e.kind === "catalog" && e.value.id === h.catalog_id));
       // Subject lines, mailbox names, IP addresses and recipient domains describe the client, so a
       // redacted copy lists only what came from the public device catalog.

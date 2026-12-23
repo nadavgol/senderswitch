@@ -119,7 +119,7 @@ test device low toner paper jam battery power ups apc server system service task
 replication vm vms object objects volume disk drive network security user
 is has was with and or not no re fw fwd ref id page pages
 canon ricoh aficio konica minolta bizhub km xerox kyocera hp hewlett packard laserjet officejet pagewide sharp brother lexmark
-toshiba epson fuji film fujifilm apeos apeosport quickbooks intuit sage wordpress wp wp-mail woocommerce veeam synology
+toshiba epson fuji film fujifilm apeos apeosport quickbooks intuit sage wordpress wp wp-mail wpmail sqlserver woocommerce veeam synology
 diskstation qnap powerchute sql database agent papercut idrac ilo dell hpe microsoft
 imagerunner advance imageclass i-sensys altalink versalink workcentre taskalfa ecosys enterprise managed flow pro color
 e-studio estudio workforce dx adv ir ir-adv mx bp mfc dcp ads im mp`
@@ -136,8 +136,10 @@ export function subjectTemplate(subject: string): string {
   const keep: string[] = [];
   let s = subject.replace(/\u0000/g, " ");
   for (const t of extractTokens(s)) {
-    // A whole match is only kept when it is a short product name. Rules that can span other words are not.
-    if ((t.level !== "model" && t.level !== "app") || t.text.length > 40 || t.text.split(" ").length > 5) continue;
+    // Model rules match only a product name. App rules can span other words ("APC ... UPS"), so an app
+    // match is kept whole only when every word in it is on the allowlist.
+    const known = () => t.text.split(" ").every((w) => /^\d{1,3}$/.test(w) || SAFE_WORDS.has(w.toLowerCase().replace(/\d{1,3}$/, "")));
+    if (t.level !== "model" && !(t.level === "app" && known())) continue;
     const i = s.indexOf(t.text);
     if (i === -1) continue;
     s = `${s.slice(0, i)}\u0000${keep.push(t.text) - 1}\u0000${s.slice(i + t.text.length)}`;

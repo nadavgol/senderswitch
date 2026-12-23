@@ -525,3 +525,16 @@ test("failed model calls count against the caps", async () => {
   assert.ok(n <= config.llm.runFailureCap, `stopped after ${n} failures`);
   assert.ok(one<{ t: number }>("SELECT MIN(tokens_out) AS t FROM llm_calls")!.t >= 4000, "an unknown cost is charged at the worst case");
 });
+
+test("a link in an uploaded client name never reaches an alert or an email", async () => {
+  const who = signIn("a@msp.example");
+  const failing: SenderSpec = { ...CASES.canon, failures: [1, 1, 2].map((daysAgo) => ({ daysAgo, error: "550 5.7.30 Basic authentication is not supported for Client Submission" })) };
+  await upload(who, [failing], {}, "Pay https://evil.example/x now");
+  const alerts = all<{ kind: string; message: string }>("SELECT kind, message FROM alerts WHERE account_id = ?", who.accountId);
+  const enforced = alerts.find((a) => a.kind === "enforcement_detected");
+  assert.ok(enforced, `alerts were ${alerts.map((a) => a.kind).join(", ")}`);
+  assert.match(enforced.message, /^Pay https evil example x now: Microsoft is now refusing/);
+  const mails = all<{ subject: string; body: string }>("SELECT subject, body FROM outbox");
+  assert.ok(mails.length > 0);
+  assert.doesNotMatch(JSON.stringify(mails), /evil\.example/);
+});

@@ -183,7 +183,8 @@ async function analyseAndStore(account: Account, tenant: TenantRow, bundle: Bund
 /** Stores each alert once per sender per 24 hours and emails the account's alert address. */
 async function raiseAlerts(account: Account, tenant: TenantRow, analysis: TenantAnalysis) {
   const dl = deadlines();
-  const list = [...analysis.alerts];
+  // The engine leaves the client's name out. It comes from an uploaded file, so it is cleaned before use.
+  const list = analysis.alerts.map((x) => (x.kind === "enforcement_detected" ? { ...x, message: `${plainName(tenant.display_name)}: ${x.message}` } : x));
   const daysLeft = Math.ceil((Date.parse(dl.exemption_end) - clock.now()) / DAY);
   if (daysLeft <= 14 && daysLeft >= 0) {
     const exempt = all<{ address: string }>("SELECT address FROM senders WHERE tenant_id = ? AND status = 'exempted'", tenant.id);
